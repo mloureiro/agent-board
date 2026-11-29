@@ -22,6 +22,7 @@ export interface Context {
   color?: boolean;
   // The newest CLI release the board advertised, known once a call reached the board.
   serverCli?: () => string | undefined;
+  sharedKeyRedundant?: () => boolean;
 }
 
 /** What the commands that print or send a link to a task need: that link, from this machine's own web.json and the task's id. */
@@ -83,9 +84,13 @@ export function buildContext(dryRun: boolean, options: ContextOptions = {}): Lin
   const paths = getPaths();
   // The dry-run wrapper goes outside the sealing one, so it prints plaintext and reads what the sealing backend opens.
   let serverCli: string | undefined;
+  let sharedKeyRedundant = false;
   const backend = createSealedBackend({
     onServer: (identity) => {
       serverCli = identity.cli;
+    },
+    onSharedKeyRedundant: () => {
+      sharedKeyRedundant = true;
     },
     loadConfig: () => loadWebConfig(paths.configDir),
     onSkip: warnSkippedOnce(),
@@ -106,6 +111,7 @@ export function buildContext(dryRun: boolean, options: ContextOptions = {}): Lin
     print: out,
     color: wantsColor(process.stdout, process.env),
     serverCli: () => serverCli,
+    sharedKeyRedundant: () => sharedKeyRedundant,
     // From this machine's own web.json, never from the server.
     taskLink: (taskId) => taskLink((boardUrl ??= loadWebConfig(paths.configDir).url), taskId),
   };

@@ -1,6 +1,7 @@
 import type { EventEmitter } from 'node:events';
 import type { Command } from 'commander';
 import type { ContextOptions, LinkingContext } from '../cli.mts';
+import type { KeyTransport } from '../backend/machine-key.mts';
 import type { Plan } from '../migrate/plan-output.mts';
 import type { RollbackDeps } from '../migrate/rollback.mts';
 import type { MigrationStep } from '../migrate/steps.mts';
@@ -39,6 +40,8 @@ export interface ProgramOptions {
   // Runs journalctl or tail on the terminal for `board logs`: its argv, resolving with the exit code (undefined when it did not start).
   runInherited?: RunInherited;
   verifyServer?: DoctorDeps['verifyServer'];
+  keyTransport?: KeyTransport;
+  sleep?: (ms: number) => Promise<void>;
   // Whether launchd has loaded an agent (macOS).
   agentLoaded?: DoctorDeps['launchd']['loaded'];
   // Runs `gh` for self-update.

@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { encodeDataKey, machineCatalogIndex, machineDirsIndex } from '@agent-board/shared';
+import {
+  encodeDataKey,
+  encodeMachinePrivateKey,
+  generateMachineKey,
+  machineCatalogIndex,
+  machineDirsIndex,
+  machineKeyFingerprint,
+  wrapForMachine,
+} from '@agent-board/shared';
+import type { MachineKeyState } from '@agent-board/shared';
 import { DATA_KEY, fakeCatalogStore, KEYS, OWNER, SERVER_API, SERVER_HAS } from '../__tests__/helpers/fakes.mts';
 import { BackendError } from '../backend/backend.mts';
 import { formatResult, hasFailure, runChecks } from './doctor.mts';
@@ -43,6 +52,10 @@ function machine(
     },
     systemctl: async () => 0,
     verifyServer: async () => ({ owner: OWNER, keyId: KEYS.keyId, api: SERVER_API, features: SERVER_HAS }),
+    keyTransport: {
+      state: async () => assert.fail('a machine without its own key asks nothing of the key commands'),
+      request: async () => assert.fail('doctor only reads'),
+    },
     catalogStore: fakeCatalogStore(),
     usageStore: { read: () => ({}) },
     now: () => new Date('2026-11-17T12:00:00Z'),
@@ -62,6 +75,29 @@ const GOOD = {
   [`${CONFIG_DIR}/config.json`]: { text: '{"machine": "box"}' },
 };
 
+const MACHINE_KEY = await generateMachineKey();
+const MACHINE_KEY_TEXT = encodeMachinePrivateKey(MACHINE_KEY.privateKey);
+const FINGERPRINT = await machineKeyFingerprint(MACHINE_KEY.publicKey);
+const GRANT = await wrapForMachine({
+  owner: OWNER,
+  machine: 'box',
+  keyId: KEYS.keyId,
+  dataKey: DATA_KEY,
+  publicKey: MACHINE_KEY.publicKey,
+});
+
+const envOf = (...lines: string[]) => ({
+  [`${CONFIG_DIR}/env`]: { text: [`AGENT_BOARD_TOKEN=${TOKEN}`, ...lines, ''].join('\n'), mode: 0o100600 },
+});
+const ENROLLED = { ...GOOD, ...envOf(`AGENT_BOARD_MACHINE_KEY=${MACHINE_KEY_TEXT}`) };
+
+function keyTransport(state: MachineKeyState, grant: string = GRANT): DoctorDeps['keyTransport'] {
+  return {
+    state: async () => ({ state, keyId: KEYS.keyId, ...(state === 'granted' ? { grant } : {}) }),
+    request: async () => assert.fail('doctor only reads'),
+  };
+}
+
 const levels = (results: CheckResult[]): Record<string, string> =>
   Object.fromEntries(results.map((result) => [result.name, result.level]));
 
@@ -77,9 +113,10 @@ function unitFiles(command: string[]): Record<string, { text: string }> {
 test('a worker machine in order passes every check', async () => {
   const results = await runChecks(
     machine(
-      { ...GOOD, ...unitFiles(['/usr/bin/node', '/opt/board/main.mts', 'internal', 'dispatch']) },
+      { ...ENROLLED, ...unitFiles(['/usr/bin/node', '/opt/board/main.mts', 'internal', 'dispatch']) },
       {
         exists: (path) => !path.includes('intake'),
+        keyTransport: keyTransport('granted'),
       },
     ),
   );
@@ -499,6 +536,79 @@ test('a board with no key yet says so even when env has no key either, and the h
     other.find((result) => result.name === 'board key')?.hint ?? '',
     /board init --force": it keeps the URL and the token/,
   );
+});
+
+test('a machine that holds the shared data key is warned and pointed at enrolment, without a failure', async () => {
+  const results = await runChecks(machine(GOOD));
+  const shared = results.find((result) => result.name === 'shared data key');
+  assert.equal(shared?.level, 'warn');
+  assert.match(shared?.message ?? '', /holds the shared data key/);
+  assert.match(shared?.hint ?? '', /board key enrol/);
+  assert.equal(hasFailure(results), false);
+  assert.equal(levels(results)['machine key'], undefined);
+});
+
+test('the machine key line says granted, waiting with the fingerprint, rejected or not heard of, and never requests', async () => {
+  const run = async (state: MachineKeyState, files: Record<string, { text: string; mode?: number }>) =>
+    runChecks(machine(files, { keyTransport: keyTransport(state) }));
+  const granted = await run('granted', ENROLLED);
+  assert.equal(granted.find((result) => result.name === 'machine key')?.level, 'ok');
+  assert.match(granted.find((result) => result.name === 'board key')?.message ?? '', /opens it with its own key/);
+
+  const pending = await run('pending', ENROLLED);
+  const waiting = pending.find((result) => result.name === 'machine key');
+  assert.equal(waiting?.level, 'warn');
+  assert.match(waiting?.message ?? '', new RegExp(`waiting for approval \\(${FINGERPRINT}\\)`));
+  assert.match(waiting?.hint ?? '', /Settings › Machines/);
+  assert.equal(
+    pending.find((result) => result.name === 'board key'),
+    undefined,
+  );
+
+  const refused = (await run('rejected', ENROLLED)).find((result) => result.name === 'machine key');
+  assert.match(refused?.message ?? '', /rejected/);
+  assert.match(refused?.hint ?? '', /board key enrol --force/);
+
+  const unknown = (await run('none', ENROLLED)).find((result) => result.name === 'machine key');
+  assert.match(unknown?.message ?? '', /has not heard of this machine's key/);
+  assert.match(unknown?.hint ?? '', /board key enrol/);
+
+  const both = { ...GOOD, ...envOf(`AGENT_BOARD_MACHINE_KEY=${MACHINE_KEY_TEXT}`, `AGENT_BOARD_DATA_KEY=${KEY_TEXT}`) };
+  const stillWorking = await run('pending', both);
+  assert.equal(stillWorking.find((result) => result.name === 'machine key')?.level, 'warn');
+  assert.equal(stillWorking.find((result) => result.name === 'board key')?.level, 'ok');
+  assert.equal(stillWorking.find((result) => result.name === 'shared data key')?.level, 'warn');
+  assert.equal(hasFailure(stillWorking), false);
+
+  const printed = [...pending, ...granted].map(formatResult).join('\n');
+  assert.ok(!printed.includes(MACHINE_KEY_TEXT));
+});
+
+test('a grant that does not open, a machine key that is not one and a server that cannot grant are named', async () => {
+  const other = await generateMachineKey();
+  const foreign = await wrapForMachine({
+    owner: OWNER,
+    machine: 'box',
+    keyId: KEYS.keyId,
+    dataKey: DATA_KEY,
+    publicKey: other.publicKey,
+  });
+  const unreadable = await runChecks(machine(ENROLLED, { keyTransport: keyTransport('granted', foreign) }));
+  assert.match(unreadable.find((result) => result.name === 'machine key')?.message ?? '', /does not open/);
+  const damaged = await runChecks(machine({ ...GOOD, ...envOf('AGENT_BOARD_MACHINE_KEY=abp1_damaged') }));
+  assert.match(damaged.find((result) => result.name === 'machine key')?.message ?? '', /not a machine key/);
+  const old = await runChecks(
+    machine(ENROLLED, {
+      verifyServer: async () => ({
+        owner: OWNER,
+        keyId: KEYS.keyId,
+        api: SERVER_API,
+        features: new Set([...SERVER_HAS].filter((feature) => feature !== 'machine.key-grant')),
+      }),
+    }),
+  );
+  assert.match(old.find((result) => result.name === 'board key')?.message ?? '', /cannot grant a key to this machine/);
+  assert.equal(old.find((result) => result.name === 'board key')?.level, 'fail');
 });
 
 const WORKER = ['/usr/bin/node', '/opt/board/main.mts', 'internal', 'dispatch'];

@@ -1,6 +1,7 @@
 import {
   API_VERSION,
   deriveKeys,
+  machineKeyFingerprint,
   MIN_SERVER,
   parseVersion,
   parseVersionAgentsVersion,
@@ -11,12 +12,15 @@ import {
   parseVersionIdentity,
   parseVersionUsageIndex,
   parseVersionFeeds,
+  publicKeyOf,
+  unwrapForMachine,
 } from '@agent-board/shared';
 import type { Keys } from '@agent-board/shared';
 import { isCompiledBinary } from '../self/self.mts';
 import { asBackendError, BackendError, callServer } from './backend.mts';
 import type { Fetch } from './backend.mts';
-import type { WebConfig } from './web-config.mts';
+import type { KeyTransport } from './machine-key.mts';
+import type { BoardAccess, WebConfig } from './web-config.mts';
 
 function mismatch(kind: 'cli-older' | 'server-older', message: string, status?: number): BackendError {
   const error = new BackendError(message, status);
@@ -120,8 +124,122 @@ export async function checkDataKey(dataKey: Uint8Array, identity: ServerIdentity
   return { keys };
 }
 
-export function keyProblemMessage(problem: Exclude<DataKeyCheck, { keys: Keys }>): string {
-  return problem.problem === 'board-has-no-key'
-    ? 'the board has no data key yet: set up encryption in the browser first'
-    : `this machine holds a different data key (id ${problem.mine}) than the board's (id ${problem.boards}): copy the current key from the board's Settings page into AGENT_BOARD_DATA_KEY`;
+export type KeyProblem =
+  | Exclude<DataKeyCheck, { keys: Keys }>
+  | { problem: 'key-waiting'; state: 'none' | 'pending' | 'rejected'; fingerprint: string }
+  | { problem: 'grant-unreadable'; fingerprint: string }
+  | { problem: 'no-key-grants' };
+
+export type KeyCheck =
+  | { keys: Keys; via: 'data-key'; skipped?: KeyProblem }
+  | { keys: Keys; via: 'grant'; sharedKeyRedundant: boolean }
+  | KeyProblem;
+
+export interface KeyConfig extends BoardAccess {
+  machine?: string;
+  dataKey?: Uint8Array;
+  machineKey?: Uint8Array;
+}
+
+export interface ResolveOptions {
+  requestWhenNone?: boolean;
+}
+
+type GrantCheck = Extract<KeyCheck, { via: 'grant' }> | KeyProblem;
+
+async function fingerprintOf(machineKey: Uint8Array): Promise<{ publicKey: string; fingerprint: string }> {
+  let publicKey: string;
+  try {
+    publicKey = await publicKeyOf(machineKey);
+  } catch {
+    throw new BackendError('AGENT_BOARD_MACHINE_KEY is not a usable machine key: run "board key enrol --force"');
+  }
+  return { publicKey, fingerprint: await machineKeyFingerprint(publicKey) };
+}
+
+async function openGrant(
+  config: KeyConfig,
+  machineKey: Uint8Array,
+  identity: ServerIdentity & { keyId: string },
+  transport: KeyTransport,
+  options: ResolveOptions,
+): Promise<GrantCheck> {
+  const { publicKey, fingerprint } = await fingerprintOf(machineKey);
+  let answer = await transport.state(config);
+  if (answer.state === 'none' && options.requestWhenNone !== false) {
+    await transport.request(config, publicKey);
+    answer = await transport.state(config);
+  }
+  if (answer.state !== 'granted' || answer.grant === undefined)
+    return {
+      problem: 'key-waiting',
+      state: answer.state === 'rejected' || answer.state === 'none' ? answer.state : 'pending',
+      fingerprint,
+    };
+  if (answer.keyId !== identity.keyId)
+    throw new BackendError('the board named two different data keys in one connection: try again');
+  if (config.machine === undefined)
+    throw new BackendError('this machine has no name the board accepts: fix "machine" in config.json');
+  let dataKey: Uint8Array;
+  try {
+    dataKey = await unwrapForMachine({
+      owner: identity.owner,
+      machine: config.machine,
+      keyId: identity.keyId,
+      privateKey: machineKey,
+      grant: answer.grant,
+    });
+  } catch {
+    return { problem: 'grant-unreadable', fingerprint };
+  }
+  const keys = await deriveKeys(dataKey, identity.owner, { index: true });
+  const sharedKeyRedundant =
+    config.dataKey !== undefined && (await deriveKeys(config.dataKey, identity.owner)).keyId === identity.keyId;
+  return { keys, via: 'grant', sharedKeyRedundant };
+}
+
+export async function resolveKeys(
+  config: KeyConfig,
+  identity: ServerIdentity,
+  transport: KeyTransport,
+  options: ResolveOptions = {},
+): Promise<KeyCheck> {
+  if (identity.keyId === null) return { problem: 'board-has-no-key' };
+  const { machineKey, dataKey } = config;
+  const grant =
+    machineKey !== undefined && identity.features.has('machine.key-grant')
+      ? await openGrant(config, machineKey, { ...identity, keyId: identity.keyId }, transport, options)
+      : undefined;
+  if (grant !== undefined && 'keys' in grant) return grant;
+  if (dataKey !== undefined) {
+    const checked = await checkDataKey(dataKey, identity);
+    if (!('keys' in checked)) return checked;
+    return { keys: checked.keys, via: 'data-key', ...(grant === undefined ? {} : { skipped: grant }) };
+  }
+  return grant ?? { problem: 'no-key-grants' };
+}
+
+export function keyProblemMessage(problem: KeyProblem): string {
+  switch (problem.problem) {
+    case 'board-has-no-key':
+      return 'the board has no data key yet: set up encryption in the browser first';
+    case 'different-key':
+      return `this machine holds a different data key (id ${problem.mine}) than the board's (id ${problem.boards}): copy the current key from the board's Settings page into AGENT_BOARD_DATA_KEY, or enrol this machine with "board key enrol"`;
+    case 'key-waiting':
+      if (problem.state === 'rejected')
+        return `this machine's key ${problem.fingerprint} was rejected in Settings › Machines: run "board key enrol --force" to ask with a new key`;
+      if (problem.state === 'none')
+        return `this machine has not asked the board for its key yet: run "board key enrol" (fingerprint ${problem.fingerprint})`;
+      return `this machine is waiting for its key: approve ${problem.fingerprint} in Settings › Machines`;
+    case 'grant-unreadable':
+      return `the key the board granted to this machine (${problem.fingerprint}) does not open: run "board key enrol --force" and approve the new key in Settings › Machines`;
+    case 'no-key-grants':
+      return 'the board server does not support a key of its own for each machine yet, and this machine holds no shared data key: update the board server';
+  }
+}
+
+export function keyProblemError(problem: KeyProblem): BackendError {
+  const error = new BackendError(keyProblemMessage(problem));
+  if (problem.problem === 'no-key-grants') error.missingFeature = 'machine.key-grant';
+  return error;
 }

@@ -30,8 +30,9 @@ import type {
 } from '@agent-board/shared';
 import { asBackendError, BackendError, callServer, requireFeature } from './backend.mts';
 import type { Fetch, MachineRequest } from './backend.mts';
-import { checkDataKey, keyProblemMessage, verifyContract } from './contract-check.mts';
+import { keyProblemError, resolveKeys, verifyContract } from './contract-check.mts';
 import type { ServerIdentity } from './contract-check.mts';
+import { webKeyTransport } from './machine-key.mts';
 import type { WebConfig } from './web-config.mts';
 
 export interface WebBackendOptions {
@@ -48,6 +49,7 @@ export interface WebBackendOptions {
   warn?: (line: string) => void;
   // Told what the board answered to the version check, once per process.
   onServer?: (identity: ServerIdentity) => void;
+  onSharedKeyRedundant?: () => void;
   // The run this process acts for, if any: a worker once it has read its task, an agent from its environment. Asked per call.
   run?: () => RunScope | undefined;
 }
@@ -126,8 +128,9 @@ export function createWebBackend(options: WebBackendOptions): WebBackend {
       const config = options.loadConfig();
       const identity = await verifyContract(config, options.fetch, options.timeoutMs);
       options.onServer?.(identity);
-      const checked = await checkDataKey(config.dataKey, identity);
-      if ('problem' in checked) throw new BackendError(keyProblemMessage(checked));
+      const checked = await resolveKeys(config, identity, webKeyTransport(options.fetch, options.timeoutMs));
+      if ('problem' in checked) throw keyProblemError(checked);
+      if (checked.via === 'grant' && checked.sharedKeyRedundant) options.onSharedKeyRedundant?.();
       return {
         config,
         keys: checked.keys,

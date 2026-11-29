@@ -13,9 +13,11 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { encodeDataKey } from '@agent-board/shared';
+import { decodeMachinePrivateKey, encodeDataKey, machineKeyFingerprint, publicKeyOf } from '@agent-board/shared';
 import { DATA_KEY, KEYS, OWNER, SERVER_API, SERVER_HAS } from '../__tests__/helpers/fakes.mts';
-import { UsageError } from '../cli.mts';
+import { BackendError } from '../backend/backend.mts';
+import { ReportedFailure, UsageError } from '../cli.mts';
+import { parseEnv } from '../config/env-file.mts';
 import { runBoard } from '../commands/program.mts';
 import { init, machineProblem, tokenProblem, urlProblem } from './init.mts';
 import type { InitDeps, Prompts } from './init.mts';
@@ -167,10 +169,6 @@ test('init without a terminal names the flag it misses instead of waiting', asyn
       /give --url/,
     );
     await assert.rejects(init(deps(join(dir, 'b')), { url: 'https://board.example.com' }), /give --token-file/);
-    await assert.rejects(
-      init(deps(join(dir, 'c')), { url: 'https://board.example.com', tokenFile: tokenFile(dir) }),
-      /give --data-key-file/,
-    );
     assert.deepEqual(readdirSync(dir).sort(), ['datakey', 'token'], 'nothing is written before every value is known');
   } finally {
     rmSync(dir, { recursive: true });
@@ -497,7 +495,7 @@ test('only the values whose file will be written are asked for', async () => {
     await init(deps(configDir, { interactive: true, prompts }), {});
     assert.deepEqual(prompts.asked, [
       'Machine token (not shown)',
-      "Data key (not shown; copy it from the board's Settings page)",
+      'Data key (legacy; not shown; leave empty to enrol this machine with its own key)',
     ]);
   } finally {
     rmSync(dir, { recursive: true });
@@ -642,14 +640,16 @@ test('an env with a token but no data key is completed without --force: only the
     const prompts = clackLike({ text: [], secret: [KEY_TEXT] });
     const run = deps(configDir, { interactive: true, prompts });
     const result = await init(run, {});
-    assert.deepEqual(prompts.asked, ["Data key (not shown; copy it from the board's Settings page)"]);
+    assert.deepEqual(prompts.asked, [
+      'Data key (legacy; not shown; leave empty to enrol this machine with its own key)',
+    ]);
     assert.equal(
       readFileSync(join(configDir, 'env'), 'utf8'),
       `AGENT_BOARD_TOKEN=abm_kept\nAGENT_BOARD_DATA_KEY=${KEY_TEXT}\n`,
     );
     assert.equal(mode(join(configDir, 'env')), 0o600);
     assert.equal(result.backedUp.length, 1, 'the old env is backed up first');
-    assert.ok(run.printed.some((line) => line.includes('has a token and no data key: asking for the data key only')));
+    assert.ok(run.printed.some((line) => line.includes('has a token and no key: asking for the key only')));
     // Complete now: nothing left to do, and nothing asked.
     const again = await init(deps(configDir), {});
     assert.deepEqual(again.written, []);
@@ -674,12 +674,17 @@ test('an env with a data key but no token is completed the same way', async () =
   }
 });
 
-test('the key checks never print the key: a failing init names the flag, not the value', async () => {
+test('the key checks never print the key: a bad data key file names the flag, not the value', async () => {
   const dir = tempDir();
   try {
     await assert.rejects(
-      init(deps(join(dir, 'cfg')), { ...CONFIG_ARGS, tokenFile: tokenFile(dir) }),
-      /the data key is needed and there is no terminal to ask: give --data-key-file/,
+      init(deps(join(dir, 'cfg')), {
+        ...CONFIG_ARGS,
+        tokenFile: tokenFile(dir),
+        dataKeyFile: keyFile(dir, 'abk1_short'),
+      }),
+      (error: unknown) =>
+        error instanceof UsageError && /the data key: /.test(error.message) && !error.message.includes('short'),
     );
   } finally {
     rmSync(dir, { recursive: true });
@@ -919,4 +924,175 @@ test('init writes no marker for a machine that already has a web.json, which the
   } finally {
     rmSync(dir, { recursive: true });
   }
+});
+
+const machineKeyLine = (dir: string): string =>
+  parseEnv(readFileSync(join(dir, 'cfg', 'env'), 'utf8'))['AGENT_BOARD_MACHINE_KEY'] ?? '';
+
+test('init without a data key enrols a key of its own: env holds the token and the private key, mode 600', async () => {
+  const dir = tempDir();
+  try {
+    const result = await init(deps(join(dir, 'cfg')), { ...CONFIG_ARGS, tokenFile: tokenFile(dir) });
+    const values = parseEnv(readFileSync(join(dir, 'cfg', 'env'), 'utf8'));
+    assert.deepEqual(Object.keys(values), ['AGENT_BOARD_TOKEN', 'AGENT_BOARD_MACHINE_KEY']);
+    assert.equal(mode(join(dir, 'cfg', 'env')), 0o600);
+    const line = values['AGENT_BOARD_MACHINE_KEY'] ?? '';
+    const publicKey = await publicKeyOf(decodeMachinePrivateKey(line));
+    assert.deepEqual(result.machineKey, { publicKey, fingerprint: await machineKeyFingerprint(publicKey) });
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('init with a data key file stays on the legacy path and makes no key pair', async () => {
+  const dir = tempDir();
+  try {
+    const result = await init(deps(join(dir, 'cfg')), {
+      ...CONFIG_ARGS,
+      tokenFile: tokenFile(dir),
+      dataKeyFile: keyFile(dir),
+    });
+    assert.equal(result.machineKey, undefined);
+    assert.equal(machineKeyLine(dir), '');
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('an empty answer at the data key prompt enrols, and a data key answer does not', async () => {
+  const dir = tempDir();
+  try {
+    const empty = clackLike({ text: [], secret: [TOKEN, ''] });
+    const enrolled = await init(deps(join(dir, 'cfg'), { interactive: true, prompts: empty }), CONFIG_ARGS);
+    assert.ok(enrolled.machineKey !== undefined);
+    assert.equal(empty.asked.length, 2);
+    const given = clackLike({ text: [], secret: [TOKEN, KEY_TEXT] });
+    const legacy = await init(deps(join(dir, 'other'), { interactive: true, prompts: given }), CONFIG_ARGS);
+    assert.equal(legacy.machineKey, undefined);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('an env with a token and a machine key is kept without asking, and --force makes a new key pair after a backup', async () => {
+  const dir = tempDir();
+  const configDir = join(dir, 'cfg');
+  try {
+    await init(deps(configDir), { ...CONFIG_ARGS, tokenFile: tokenFile(dir) });
+    const first = machineKeyLine(dir);
+    const kept = await init(deps(configDir, { interactive: true }), {});
+    assert.deepEqual(kept.written, []);
+    assert.equal(kept.machineKey, undefined, 'nothing was written, so nothing is asked of the board');
+    assert.equal(machineKeyLine(dir), first);
+
+    const forced = await init(deps(configDir), { force: true });
+    assert.notEqual(machineKeyLine(dir), first);
+    assert.ok(forced.machineKey !== undefined);
+    const stamp = '2026-11-14T10-20-30-123Z';
+    assert.match(readFileSync(join(configDir, `env.bak-${stamp}`), 'utf8'), new RegExp(first));
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('a token replaced on a machine that has a key pair keeps the pair and asks the board for it again', async () => {
+  const dir = tempDir();
+  const configDir = join(dir, 'cfg');
+  try {
+    await init(deps(configDir), { ...CONFIG_ARGS, tokenFile: tokenFile(dir) });
+    const first = machineKeyLine(dir);
+    const values = parseEnv(readFileSync(join(configDir, 'env'), 'utf8'));
+    writeFileSync(join(configDir, 'env'), `AGENT_BOARD_MACHINE_KEY=${values['AGENT_BOARD_MACHINE_KEY']}\n`, {
+      mode: 0o600,
+    });
+    const result = await init(deps(configDir), { tokenFile: tokenFile(dir, 'abm_new') });
+    assert.equal(machineKeyLine(dir), first);
+    assert.equal(parseEnv(readFileSync(join(configDir, 'env'), 'utf8'))['AGENT_BOARD_TOKEN'], 'abm_new');
+    assert.equal(result.machineKey?.publicKey, await publicKeyOf(decodeMachinePrivateKey(first)));
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('board init enrols, prints the fingerprint and the approval line, then runs the checks', async () => {
+  const dir = tempDir();
+  const out: string[] = [];
+  const asked: { url: string; publicKey: string }[] = [];
+  try {
+    await runBoard(['init', '--url', 'https://board.example.com', '--token-file', tokenFile(dir), '--machine', 'box'], {
+      env: {
+        AGENT_BOARD_CONFIG_DIR: join(dir, 'cfg'),
+        AGENT_BOARD_STATE_DIR: join(dir, 'state'),
+        XDG_CONFIG_HOME: join(dir, 'xdg'),
+        PATH: '',
+      },
+      writeOut: (text) => out.push(text),
+      interactive: false,
+      platform: 'linux',
+      verifyServer: async () => ({ owner: OWNER, keyId: KEYS.keyId, api: SERVER_API, features: SERVER_HAS }),
+      keyTransport: {
+        request: async ({ url }, publicKey) => {
+          asked.push({ url, publicKey });
+          return 'pending';
+        },
+        state: async () => ({ state: 'pending', keyId: KEYS.keyId }),
+      },
+      systemctlCode: async () => 1,
+    });
+    const text = out.join('');
+    assert.equal(asked.length, 1);
+    assert.equal(asked[0]?.url, 'https://board.example.com');
+    const fingerprint = await machineKeyFingerprint(asked[0]?.publicKey ?? '');
+    assert.match(text, new RegExp(`this machine's key: ${fingerprint}`));
+    assert.match(text, /Approve it in Settings › Machines on https:\/\/board\.example\.com/);
+    assert.match(text, /machine key: waiting for approval/);
+    assert.ok(!text.includes(machineKeyLine(dir)));
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('board init says so and goes on to the checks when the board cannot be asked, and fails when the key is refused', async () => {
+  const run = async (transport: NonNullable<Parameters<typeof runBoard>[1]>['keyTransport']) => {
+    const dir = tempDir();
+    const out: string[] = [];
+    try {
+      await runBoard(['init', '--url', 'https://board.example.com', '--token-file', tokenFile(dir)], {
+        env: {
+          AGENT_BOARD_CONFIG_DIR: join(dir, 'cfg'),
+          AGENT_BOARD_STATE_DIR: join(dir, 'state'),
+          XDG_CONFIG_HOME: join(dir, 'xdg'),
+          PATH: '',
+        },
+        writeOut: (text) => out.push(text),
+        interactive: false,
+        platform: 'linux',
+        verifyServer: async () => ({ owner: OWNER, keyId: KEYS.keyId, api: SERVER_API, features: SERVER_HAS }),
+        ...(transport === undefined ? {} : { keyTransport: transport }),
+        systemctlCode: async () => 1,
+      });
+    } catch (error) {
+      return { error, text: out.join('') };
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+    return { error: undefined, text: out.join('') };
+  };
+  const offline = await run({
+    request: async () => {
+      throw new BackendError('cannot reach https://board.example.com: offline');
+    },
+    state: async () => ({ state: 'none', keyId: KEYS.keyId }),
+  });
+  assert.match(
+    offline.text,
+    /could not ask the board for a key now \(cannot reach .*run "board key enrol" once it answers/,
+  );
+  assert.match(offline.text, /✓ server:/, 'the checks still run');
+  const refused = await run({
+    request: async () => 'rejected',
+    state: async () => ({ state: 'rejected', keyId: KEYS.keyId }),
+  });
+  assert.ok(refused.error instanceof ReportedFailure);
+  assert.match(refused.text, /board key enrol --force/);
 });

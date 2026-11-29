@@ -27,7 +27,7 @@ const text = (path: string): string => readFileSync(path, 'utf8');
 function scenario(
   options: {
     platform?: string;
-    kind?: 'update' | 'steps' | 'server';
+    kind?: 'update' | 'steps' | 'server' | 'key';
     minClient?: number;
     unreachable?: boolean;
     version?: string;
@@ -418,6 +418,22 @@ test('a unit reload that fails still leaves the marker and the journal rolled ba
     assert.equal(text(s.execPath), 'old binary');
     assert.equal(readMarker(stateDir), '0.37.0');
     assert.equal(readJournal(stateDir), undefined);
+  } finally {
+    rmSync(s.f.dir, { recursive: true });
+  }
+});
+
+test('a backup made when a key in env changed is refused: an older CLI cannot open the key the machine holds now', async () => {
+  const s = scenario({ kind: 'key' });
+  try {
+    const before = s.snapshot();
+    await assert.rejects(rollback(s.rollbackDeps), (error: Error) => {
+      assert.ok(error.message.includes(s.backup.dir), error.message);
+      assert.match(error.message, /change to this machine's keys in env.*nothing was changed/);
+      return true;
+    });
+    assert.deepEqual(s.snapshot(), before);
+    assert.deepEqual(s.calls.range, []);
   } finally {
     rmSync(s.f.dir, { recursive: true });
   }

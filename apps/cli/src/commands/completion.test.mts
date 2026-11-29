@@ -46,6 +46,7 @@ const VISIBLE = [
   'self-update',
   'completion',
   'example',
+  'key',
   'help',
 ];
 

@@ -6,7 +6,7 @@ import { SystemError } from '../setup/system.mts';
 import { backupsDir, VERSION_PATTERN, writeFileAtomic } from './layout.mts';
 import type { UnitFiles } from './units.mts';
 
-export type BackupKind = 'update' | 'steps' | 'server';
+export type BackupKind = 'update' | 'steps' | 'server' | 'key';
 
 export interface BackupFile {
   path: string;
@@ -49,7 +49,7 @@ export interface BackupEntry {
 }
 
 const MANIFEST = 'manifest.json';
-const KINDS: readonly string[] = ['update', 'steps', 'server'];
+const KINDS: readonly string[] = ['update', 'steps', 'server', 'key'];
 const STORED_PATH = /^(board|config\/[^/]+|units\/[^/]+)$/;
 
 const sha256Of = (content: Buffer): string => createHash('sha256').update(content).digest('hex');

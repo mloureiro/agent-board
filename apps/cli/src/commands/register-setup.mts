@@ -3,7 +3,10 @@ import { homedir, hostname } from 'node:os';
 import { Argument, Option } from 'commander';
 import { parseListMachines, parseVersion } from '@agent-board/shared';
 import { ReportedFailure, UsageError } from '../cli.mts';
+import { BackendError, callServer } from '../backend/backend.mts';
 import { verifyContract } from '../backend/contract-check.mts';
+import { webKeyTransport } from '../backend/machine-key.mts';
+import { loadBoardAccess } from '../backend/web-config.mts';
 import { completionModel, renderCompletion, SHELLS } from './completion.mts';
 import type { Shell } from './completion.mts';
 import { getPaths } from '../config/config.mts';
@@ -19,7 +22,8 @@ import { realPlanOf } from '../migrate/plan-output.mts';
 import { resumeInstalledBinary } from '../migrate/hand-off.mts';
 import { rollback } from '../migrate/rollback.mts';
 import { moveServer } from '../migrate/server-move.mts';
-import { callServer } from '../backend/backend.mts';
+import { requestKey } from '../setup/enrol.mts';
+import { keyCommandDeps } from './register-key.mts';
 import { isAgentLoaded } from '../setup/launchd.mts';
 import { realGh, realListenerRestart, selfUpdate } from '../self/self-update.mts';
 import type { SelfUpdateFlags } from '../self/self-update.mts';
@@ -78,6 +82,7 @@ export function registerSetupCommands(shared: ProgramShared): void {
       ),
       ...(options.platform ? { platform: options.platform } : {}),
       verifyServer: options.verifyServer ?? ((config) => verifyContract(config)),
+      ...(options.keyTransport ? { keyTransport: options.keyTransport } : {}),
       migration: () => readMigrationState(realMigrationDeps(shared)),
     };
   };
@@ -94,9 +99,10 @@ export function registerSetupCommands(shared: ProgramShared): void {
     .summary('write web.json, env and config.json for this machine')
     .description(
       paragraphs(
-        "Set this machine up for the board: write web.json (the board's URL), env (the machine token and the data key, mode 600) and, if it is missing, config.json (from the example, with this machine's name). Then run the checks of `board doctor`.",
-        'Set up encryption in the browser first: init asks for the data key from the board\'s Settings page as well as the token. The page offers the env lines to copy (`AGENT_BOARD_TOKEN=…`, `AGENT_BOARD_DATA_KEY=…`). At a prompt paste one line: the bare value, or its own line (a prompt takes one line, so the other line is refused, naming which one it wants); a file or pipe given with --token-file or --data-key-file may hold both lines. Without flags it asks. For a script give --url, --token-file and --data-key-file: a secret never goes on the command line, where it would land in the shell history. A secret file must be mode 600 or 400 like env, which a pipe is: `printf %s "$TOKEN" | board init --url … --token-file /dev/stdin --data-key-file ~/key`; only one of the two can be /dev/stdin. --machine defaults to the host name.',
-        'A file that exists is kept unless --force, which copies it to <name>.bak-<timestamp> first (an env backup is mode 600 at most) and keeps what you do not give again: the URL, the token, the data key and any other line of env. An env that has the token but no data key (or the reverse) is completed without --force: init asks for the missing value only. config.json is never replaced.',
+        "Set this machine up for the board: write web.json (the board's URL), env (the machine token and a key, mode 600) and, if it is missing, config.json (from the example, with this machine's name). Then run the checks of `board doctor`.",
+        'Set up encryption in the browser first, and create a machine token in Settings › Machines. Without a data key, init gives this machine a key of its own: it makes a key pair, writes the private half to env as AGENT_BOARD_MACHINE_KEY, sends the board the public half and prints its fingerprint. Approve that fingerprint in Settings › Machines; from a terminal init waits up to 10 minutes for it (Ctrl-C leaves the request pending, and `board doctor` shows where it stands), and without a terminal it asks and returns. `board key enrol` does the same on a machine that is set up already.',
+        'The data key is the legacy way: every machine then holds the same key. Give it with --data-key-file, or paste it at the prompt that offers it (an empty answer enrols this machine instead). The Settings page offers the env lines to copy (`AGENT_BOARD_TOKEN=…`, `AGENT_BOARD_DATA_KEY=…`). At a prompt paste one line: the bare value, or its own line (a prompt takes one line, so the other line is refused, naming which one it wants); a file or pipe given with --token-file or --data-key-file may hold both lines. Without flags it asks. For a script give --url and --token-file, and --data-key-file for the legacy key: a secret never goes on the command line, where it would land in the shell history. A secret file must be mode 600 or 400 like env, which a pipe is: `printf %s "$TOKEN" | board init --url … --token-file /dev/stdin`; only one of the two can be /dev/stdin. --machine defaults to the host name.',
+        'A file that exists is kept unless --force, which copies it to <name>.bak-<timestamp> first (an env backup is mode 600 at most) and keeps what you do not give again: the URL, the token, the data key and any other line of env. With --force a machine that has a key pair of its own gets a new one, which must be approved again. An env that has the token but no key (or a key but no token) is completed without --force: init asks for the missing value only. config.json is never replaced.',
         'Not available inside a board run.',
       ),
     )
@@ -107,7 +113,7 @@ export function registerSetupCommands(shared: ProgramShared): void {
     )
     .option(
       '--data-key-file <path>',
-      'read the data key from this file: the bare key or the env line(s) the Settings page offers (mode 600 or 400, or a pipe)',
+      'legacy: read the shared data key from this file instead of enrolling a key of its own: the bare key or the env line(s) the Settings page offers (mode 600 or 400, or a pipe)',
     )
     .option('--machine <name>', "this machine's name on the board (default: the host name)")
     .option('--force', 'replace web.json and env after backing them up')
@@ -115,18 +121,20 @@ export function registerSetupCommands(shared: ProgramShared): void {
       'after',
       examples(
         'board init',
+        'printf %s "$TOKEN" | board init --url https://board.example.com --token-file /dev/stdin --machine laptop',
         'printf %s "$TOKEN" | board init --url https://board.example.com --token-file /dev/stdin --data-key-file ~/key --machine laptop',
       ),
     )
     .action(async (flags: InitFlags) => {
       notInRun('board init is not available inside a board run');
       const { configDir, stateDir } = getPaths(env);
-      await init(
+      const interactive = options.interactive ?? process.stdin.isTTY === true;
+      const written = await init(
         {
           configDir,
           stateDir,
           version: releaseOf(options.version ?? cliVersion()),
-          interactive: options.interactive ?? process.stdin.isTTY === true,
+          interactive,
           prompts: options.prompts ?? clackPrompts(),
           hostName: options.hostName ?? hostname().split('.')[0] ?? 'machine',
           now: options.now ?? (() => new Date()),
@@ -134,12 +142,27 @@ export function registerSetupCommands(shared: ProgramShared): void {
         },
         flags,
       );
+      let rejected = false;
+      if (written.machineKey !== undefined) {
+        out('');
+        try {
+          const keys = keyCommandDeps(shared, interactive);
+          const outcome = await requestKey(
+            { ...keys, access: loadBoardAccess(configDir), print: out },
+            written.machineKey,
+          );
+          rejected = outcome === 'rejected';
+        } catch (error) {
+          if (!(error instanceof BackendError)) throw error;
+          out(`could not ask the board for a key now (${error.message}): run "board key enrol" once it answers`);
+        }
+      }
       out('');
       const deps = doctorDeps();
       const results = await runChecks(deps);
       for (const result of results) out(formatResult(result));
       if (deps.platform === 'linux' || deps.platform === 'darwin') out('\nNext, on a worker machine: board setup');
-      if (hasFailure(results)) throw new ReportedFailure('a check failed');
+      if (hasFailure(results) || rejected) throw new ReportedFailure('a check failed');
     });
 
   jsonOption(
@@ -316,6 +339,7 @@ export function registerSetupCommands(shared: ProgramShared): void {
             restart: deps.restart,
             interactive,
             activeWorkers,
+            keys: options.keyTransport ?? webKeyTransport(undefined, 15_000),
             verify: options.verifyServer ?? ((config) => verifyContract(config, undefined, 15_000)),
             listMachines: async (config) =>
               parseListMachines(await callServer(config, 'list-machines', {}, undefined, 15_000)).machines,

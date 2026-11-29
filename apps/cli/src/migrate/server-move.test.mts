@@ -12,8 +12,15 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { deriveKeys, encodeDataKey, generateDataKey } from '@agent-board/shared';
-import type { ListedMachine } from '@agent-board/shared';
+import {
+  deriveKeys,
+  encodeDataKey,
+  encodeMachinePrivateKey,
+  generateDataKey,
+  generateMachineKey,
+  machineKeyFingerprint,
+} from '@agent-board/shared';
+import type { ListedMachine, MachineKeyState } from '@agent-board/shared';
 import { fixture } from '../__tests__/helpers/migration.mts';
 import { UsageError } from '../cli.mts';
 import { BackendError } from '../backend/backend.mts';
@@ -41,17 +48,38 @@ async function scenario(
     sourceFeatures?: string[];
     agentsVersion?: number;
     machines?: ListedMachine[];
+    keys?: 'data-key' | 'machine-key' | 'both';
+    targetGrants?: boolean;
+    requestState?: MachineKeyState;
+    boardKeyIdOnSource?: string;
   } = {},
 ) {
+  const held = options.keys ?? 'data-key';
+  const machineKey = await generateMachineKey();
   const f = fixture([]);
   const { configDir, stateDir } = f.deps.paths;
   writeFileSync(join(configDir, 'web.json'), `{\n  "url": "${SOURCE}",\n  "note": "kept"\n}\n`, { mode: 0o640 });
   chmodSync(join(configDir, 'web.json'), 0o640);
-  writeFileSync(join(configDir, 'env'), `AGENT_BOARD_TOKEN=abm_x\nAGENT_BOARD_DATA_KEY=${encodeDataKey(dataKey)}\n`, {
-    mode: 0o600,
-  });
+  writeFileSync(
+    join(configDir, 'env'),
+    [
+      'AGENT_BOARD_TOKEN=abm_x',
+      ...(held === 'machine-key' ? [] : [`AGENT_BOARD_DATA_KEY=${encodeDataKey(dataKey)}`]),
+      ...(held === 'data-key' ? [] : [`AGENT_BOARD_MACHINE_KEY=${encodeMachinePrivateKey(machineKey.privateKey)}`]),
+      '',
+    ].join('\n'),
+    { mode: 0o600 },
+  );
   const owner = options.sourceOwner ?? 'ana';
-  const calls = { verify: [] as string[], list: [] as string[], restarts: 0, confirms: 0, workers: 0 };
+  const calls = {
+    verify: [] as string[],
+    list: [] as string[],
+    requests: [] as string[],
+    states: [] as string[],
+    restarts: 0,
+    confirms: 0,
+    workers: 0,
+  };
   const failures: Record<string, Error> = {};
   const identity = async (url: string): Promise<ServerIdentity> => ({
     owner: url === SOURCE ? owner : (options.targetOwner ?? owner),
@@ -62,7 +90,13 @@ async function scenario(
           ? await keyIdOf(options.targetOwner ?? owner)
           : options.targetKeyId,
     api: { version: 12, minClient: 9 },
-    features: new Set(url === SOURCE ? (options.sourceFeatures ?? ['machine.list']) : []),
+    features: new Set(
+      url === SOURCE
+        ? (options.sourceFeatures ?? ['machine.list'])
+        : options.targetGrants === true
+          ? ['machine.key-grant']
+          : [],
+    ),
     ...(url === TARGET && options.agentsVersion !== undefined ? { agentsVersion: options.agentsVersion } : {}),
   });
   const moveDeps: ServerMoveDeps = {
@@ -93,6 +127,16 @@ async function scenario(
     listMachines: async (config) => {
       calls.list.push(config.url);
       return options.machines ?? [];
+    },
+    keys: {
+      state: async (access) => {
+        calls.states.push(access.url);
+        return { state: 'granted', keyId: options.boardKeyIdOnSource ?? (await keyIdOf(owner)) };
+      },
+      request: async (access, publicKey) => {
+        calls.requests.push(`${access.url} ${publicKey}`);
+        return options.requestState ?? 'pending';
+      },
     },
   };
   f.answers.push(true);
@@ -431,5 +475,76 @@ test('a move leaves the three newest backups', async () => {
     assert.ok(!kept.some((entry) => entry.manifest.createdAt.startsWith('2020-11-01')));
   } finally {
     rmSync(s.f.dir, { recursive: true });
+  }
+});
+
+test('a machine with only its own key compares key ids through the source, then asks the target for the same key before it moves', async () => {
+  const s = await scenario({ keys: 'machine-key', targetGrants: true });
+  try {
+    assert.equal(await moveServer(s.moveDeps, TARGET), 'moved');
+    assert.deepEqual(s.calls.states, [SOURCE]);
+    assert.equal(s.calls.requests.length, 1);
+    const [url, publicKey] = (s.calls.requests[0] ?? '').split(' ');
+    assert.equal(url, TARGET);
+    const fingerprint = await machineKeyFingerprint(publicKey ?? '');
+    assert.ok(
+      s.f.printed.some(
+        (line) =>
+          line.includes(`${TARGET} needs you to approve this machine's key ${fingerprint}`) &&
+          line.includes('cannot read that board'),
+      ),
+    );
+    assert.deepEqual(JSON.parse(text(s.web)), { url: TARGET, note: 'kept' });
+  } finally {
+    rmSync(s.f.dir, { recursive: true });
+  }
+});
+
+test('a machine with only its own key is refused by a target that holds another board or cannot grant, before anything is asked of it', async () => {
+  const other = await scenario({ keys: 'machine-key', targetGrants: true, boardKeyIdOnSource: '0123456789abcdef' });
+  try {
+    await assert.rejects(moveServer(other.moveDeps, TARGET), /holds another board.*nothing was changed/);
+    assert.ok(other.unchanged());
+    assert.deepEqual(other.calls.requests, []);
+  } finally {
+    rmSync(other.f.dir, { recursive: true });
+  }
+  const old = await scenario({ keys: 'machine-key' });
+  try {
+    await assert.rejects(
+      moveServer(old.moveDeps, TARGET),
+      /cannot grant a key to a machine yet.*update that board server first.*nothing was changed/,
+    );
+    assert.ok(old.unchanged());
+    assert.deepEqual(old.calls.requests, []);
+  } finally {
+    rmSync(old.f.dir, { recursive: true });
+  }
+});
+
+test('a declined move asks the target for nothing, and a machine that holds both keys keeps working on the shared one', async () => {
+  const declined = await scenario({ keys: 'both', targetGrants: true });
+  try {
+    declined.f.answers.length = 0;
+    assert.equal(await moveServer(declined.moveDeps, TARGET), 'declined');
+    assert.deepEqual(declined.calls.requests, []);
+  } finally {
+    rmSync(declined.f.dir, { recursive: true });
+  }
+  const both = await scenario({ keys: 'both', targetGrants: true, requestState: 'rejected' });
+  try {
+    assert.equal(await moveServer(both.moveDeps, TARGET), 'moved');
+    assert.equal(both.calls.requests.length, 1);
+    assert.deepEqual(both.calls.states, [], 'the shared key proves the board, no read of the source key id is needed');
+    assert.ok(both.f.printed.some((line) => line.includes('refused this machine') && line.includes('enrol --force')));
+  } finally {
+    rmSync(both.f.dir, { recursive: true });
+  }
+  const legacy = await scenario({ targetGrants: true });
+  try {
+    assert.equal(await moveServer(legacy.moveDeps, TARGET), 'moved');
+    assert.deepEqual(legacy.calls.requests, [], 'a machine without a key pair of its own asks nothing');
+  } finally {
+    rmSync(legacy.f.dir, { recursive: true });
   }
 });

@@ -1,9 +1,11 @@
 import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { BackendError } from '../backend/backend.mts';
-import { checkDataKey, verifyContract } from '../backend/contract-check.mts';
-import type { ServerIdentity } from '../backend/contract-check.mts';
-import { looksLikeMachineToken, webUrlOf } from '../backend/web-config.mts';
+import { resolveKeys, verifyContract } from '../backend/contract-check.mts';
+import type { KeyCheck, KeyProblem, ServerIdentity } from '../backend/contract-check.mts';
+import { webKeyTransport } from '../backend/machine-key.mts';
+import type { KeyTransport } from '../backend/machine-key.mts';
+import { DATA_KEY_ENV, looksLikeMachineToken, MACHINE_KEY_ENV, webUrlOf } from '../backend/web-config.mts';
 import type { WebConfig } from '../backend/web-config.mts';
 import {
   ConfigError,
@@ -25,6 +27,7 @@ import { plainLine } from '../output/terminal.mts';
 import {
   API_VERSION,
   decodeDataKey,
+  decodeMachinePrivateKey,
   machineCatalogIndex,
   machineDirsIndex,
   SERVER_FEATURE_LABELS,
@@ -116,6 +119,7 @@ export interface DoctorDeps {
   // A read-only systemctl call: its exit code.
   systemctl: (args: string[]) => Promise<number>;
   verifyServer: (config: Pick<WebConfig, 'url' | 'token'>) => Promise<ServerIdentity>;
+  keyTransport: KeyTransport;
   // What this machine learned of its directories' skills and models.
   catalogStore: CatalogStore;
   // The subscription usage this machine's runs reported.
@@ -217,6 +221,7 @@ export function realDoctorDeps(
     which,
     systemctl,
     verifyServer: (config) => verifyContract(config),
+    keyTransport: webKeyTransport(undefined, 15_000),
     catalogStore: createCatalogStore(),
     usageStore: createUsageStore(usageFile(getPaths().stateDir)),
     now: () => new Date(),
@@ -268,6 +273,7 @@ const checkWeb: Check = (deps) => [readWebUrl(deps).result];
 function readCredentials({ configDir, readText, mode }: DoctorDeps): {
   token?: string;
   dataKey?: Uint8Array;
+  machineKey?: Uint8Array;
   results: CheckResult[];
 } {
   const path = join(configDir, 'env');
@@ -319,17 +325,34 @@ function readCredentials({ configDir, readText, mode }: DoctorDeps): {
     );
   }
   // The key is never printed, nor part of any message.
-  const encodedKey = values['AGENT_BOARD_DATA_KEY'];
+  const encodedMachineKey = values[MACHINE_KEY_ENV];
+  let machineKey: Uint8Array | undefined;
+  if (encodedMachineKey) {
+    try {
+      machineKey = decodeMachinePrivateKey(encodedMachineKey);
+    } catch {
+      results.push(
+        problem(
+          'machine key',
+          'fail',
+          `${MACHINE_KEY_ENV} is not a machine key (abp1_ and more characters)`,
+          'run "board key enrol --force" to make a new one and approve it in Settings › Machines',
+        ),
+      );
+    }
+  }
+  const encodedKey = values[DATA_KEY_ENV];
   let dataKey: Uint8Array | undefined;
   if (!encodedKey) {
-    results.push(
-      problem(
-        'data key',
-        'fail',
-        'AGENT_BOARD_DATA_KEY is not set in env',
-        'copy the data key from the board\'s Settings page and run "board init": it sees the env without a key and asks for the key only',
-      ),
-    );
+    if (!encodedMachineKey)
+      results.push(
+        problem(
+          'data key',
+          'fail',
+          `neither ${MACHINE_KEY_ENV} nor ${DATA_KEY_ENV} is set in env`,
+          'run "board key enrol" to give this machine a key of its own, or copy the data key from the board\'s Settings page and run "board init": it sees the env without a key and asks for the key only',
+        ),
+      );
   } else {
     try {
       dataKey = decodeDataKey(encodedKey);
@@ -345,7 +368,28 @@ function readCredentials({ configDir, readText, mode }: DoctorDeps): {
       );
     }
   }
-  return { ...(token ? { token } : {}), ...(dataKey ? { dataKey } : {}), results };
+  if (dataKey !== undefined)
+    results.push(
+      machineKey === undefined
+        ? problem(
+            'shared data key',
+            'warn',
+            'this machine holds the shared data key',
+            'run "board key enrol": the machine then gets a key of its own, and the next dispatch tick removes the shared one from env',
+          )
+        : problem(
+            'shared data key',
+            'warn',
+            "env still holds the shared data key next to this machine's own key",
+            "the next dispatch tick removes it once the board has approved this machine's key",
+          ),
+    );
+  return {
+    ...(token ? { token } : {}),
+    ...(dataKey ? { dataKey } : {}),
+    ...(machineKey ? { machineKey } : {}),
+    results,
+  };
 }
 
 const checkEnv: Check = (deps) => readCredentials(deps).results;
@@ -436,10 +480,82 @@ async function catalogOnBoardChecks(deps: DoctorDeps, identity: ServerIdentity, 
   ];
 }
 
+function waitingResult(
+  problemOf: Extract<KeyProblem, { problem: 'key-waiting' }>,
+  refusedLevel: 'fail' | 'warn',
+): CheckResult {
+  const { fingerprint } = problemOf;
+  if (problemOf.state === 'rejected')
+    return problem(
+      'machine key',
+      refusedLevel,
+      `rejected (${fingerprint})`,
+      'run "board key enrol --force" to ask with a new key, and approve it in Settings › Machines',
+    );
+  if (problemOf.state === 'none')
+    return problem(
+      'machine key',
+      'warn',
+      `the board has not heard of this machine's key (${fingerprint})`,
+      'run "board key enrol"',
+    );
+  return problem(
+    'machine key',
+    'warn',
+    `waiting for approval (${fingerprint})`,
+    `approve ${fingerprint} in Settings › Machines`,
+  );
+}
+
+function machineKeyResult(checked: Extract<KeyCheck, { keys: Keys }>): CheckResult {
+  if (checked.via === 'grant') return ok('machine key', 'granted');
+  if (checked.skipped?.problem === 'key-waiting') return waitingResult(checked.skipped, 'warn');
+  if (checked.skipped?.problem === 'grant-unreadable')
+    return problem(
+      'machine key',
+      'warn',
+      `the grant for ${checked.skipped.fingerprint} does not open`,
+      'run "board key enrol --force" and approve the new key in Settings › Machines',
+    );
+  return problem(
+    'machine key',
+    'warn',
+    'this machine does not use its key: the board server cannot grant one yet',
+    'update the board server',
+  );
+}
+
+function keyProblemResult(checked: KeyProblem): CheckResult {
+  if (checked.problem === 'key-waiting') return waitingResult(checked, 'fail');
+  if (checked.problem === 'grant-unreadable')
+    return problem(
+      'machine key',
+      'fail',
+      `the grant for ${checked.fingerprint} does not open`,
+      'run "board key enrol --force" and approve the new key in Settings › Machines',
+    );
+  if (checked.problem === 'no-key-grants')
+    return problem(
+      'board key',
+      'fail',
+      'the board server cannot grant a key to this machine yet, and env holds no shared data key',
+      'update the board server',
+    );
+  return problem(
+    'board key',
+    'fail',
+    checked.problem === 'board-has-no-key'
+      ? 'the board has no data key yet'
+      : `this machine holds a different data key (id ${checked.mine}) than the board's (id ${checked.boards})`,
+    'copy the current key from the board\'s Settings page and run "board init --force": it keeps the URL and the token unless you give them again, and asks for the key; or run "board key enrol" to give this machine a key of its own',
+  );
+}
+
 const checkServer: Check = async (deps) => {
   const { url } = readWebUrl(deps);
-  const { token, dataKey } = readCredentials(deps);
+  const { token, dataKey, machineKey } = readCredentials(deps);
   if (url === undefined || token === undefined) return [];
+  const machine = readParsedConfig(deps)?.machine;
   try {
     const identity = await deps.verifyServer({ url, token });
     const results = [
@@ -460,28 +576,35 @@ const checkServer: Check = async (deps) => {
           'set up encryption in the browser first, then copy the key from the Settings page and run "board init"',
         ),
       ];
-    if (dataKey === undefined) return results;
+    if (dataKey === undefined && machineKey === undefined) return results;
     // The board's key and this machine's: derived for the board's owner, compared by id, neither ever printed.
-    const checked = await checkDataKey(dataKey, identity);
+    const checked = await resolveKeys(
+      {
+        url,
+        token,
+        ...(machine === undefined ? {} : { machine }),
+        ...(dataKey === undefined ? {} : { dataKey }),
+        ...(machineKey === undefined ? {} : { machineKey }),
+      },
+      identity,
+      deps.keyTransport,
+      { requestWhenNone: false },
+    );
     if ('keys' in checked)
       return [
         ...results,
-        ok('board key', `the board's data key is id ${checked.keys.keyId}, and this machine holds it`),
+        ...(machineKey === undefined ? [] : [machineKeyResult(checked)]),
+        ok(
+          'board key',
+          checked.via === 'grant'
+            ? `the board's data key is id ${checked.keys.keyId}, and this machine opens it with its own key`
+            : `the board's data key is id ${checked.keys.keyId}, and this machine holds it`,
+        ),
         ...(await dirsOnBoardChecks(deps, identity, checked.keys)),
         ...(await catalogOnBoardChecks(deps, identity, checked.keys)),
         ...boardAgentsVersionChecks(deps, identity),
       ];
-    return [
-      ...results,
-      problem(
-        'board key',
-        'fail',
-        checked.problem === 'board-has-no-key'
-          ? 'the board has no data key yet'
-          : `this machine holds a different data key (id ${checked.mine}) than the board's (id ${checked.boards})`,
-        'copy the current key from the board\'s Settings page and run "board init --force": it keeps the URL and the token unless you give them again, and asks for the key',
-      ),
-    ];
+    return [...results, keyProblemResult(checked)];
   } catch (error) {
     const message = errorText(error);
     // Only the API's own answer says the token is refused; a login page or proxy with a 401 is something else.
