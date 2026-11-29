@@ -4,15 +4,23 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync
 import { createServer } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { test } from 'node:test';
+import { basename, join } from 'node:path';
+import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { encodeDataKey } from '@agent-board/shared';
 import { DATA_KEY, ENV_FILE, VERSION_ANSWER, wireTask } from './helpers/fakes.mts';
 import { keepLoopbackOffProxy } from '../cli.mts';
+import { writeMarker } from '../migrate/marker.mts';
 
 const BIN = fileURLToPath(new URL('../../bin/', import.meta.url));
 const sealedTask = await wireTask({ id: 'Ab3dEf9x', title: 'Fix the thing' });
+const CLI_VERSION = (
+  JSON.parse(readFileSync(fileURLToPath(new URL('../../package.json', import.meta.url)), 'utf8')) as { version: string }
+).version;
+
+const STATE_ROOT = mkdtempSync(join(tmpdir(), 'board-main-state-'));
+after(() => rmSync(STATE_ROOT, { recursive: true, force: true }));
+const stateDirOf = (configDir: string): string => join(STATE_ROOT, basename(configDir));
 
 interface Result {
   code: number;
@@ -25,7 +33,16 @@ function run(bin: string, args: string[], configDir: string, env: Record<string,
     const child = execFile(
       join(BIN, bin),
       args,
-      { env: { ...process.env, AGENT_BOARD_CONFIG_DIR: configDir, AGENT_BOARD_TASK: '', ...env }, timeout: 20_000 },
+      {
+        env: {
+          ...process.env,
+          AGENT_BOARD_CONFIG_DIR: configDir,
+          AGENT_BOARD_STATE_DIR: stateDirOf(configDir),
+          AGENT_BOARD_TASK: '',
+          ...env,
+        },
+        timeout: 20_000,
+      },
       (error, stdout, stderr) => {
         const code = error === null ? 0 : typeof error.code === 'number' ? error.code : -1;
         resolve({ code, stdout, stderr });
@@ -215,6 +232,7 @@ async function withFakeBoard(
     writeFileSync(join(dir, 'web.json'), JSON.stringify({ url: `http://127.0.0.1:${port}` }));
     writeFileSync(join(dir, 'env'), ENV_FILE, { mode: 0o600 });
     writeFileSync(join(dir, 'config.json'), '{}');
+    writeMarker(stateDirOf(dir), CLI_VERSION);
     await body(dir);
   } finally {
     server.close();
@@ -305,6 +323,7 @@ test('init reads the token from a pipe with --token-file /dev/stdin, and writes 
           env: {
             ...process.env,
             AGENT_BOARD_CONFIG_DIR: dir,
+            AGENT_BOARD_STATE_DIR: stateDirOf(dir),
             TOKEN: 'abm_piped',
             KEYFILE: keyFile,
             BOARD: join(BIN, 'board'),
@@ -389,6 +408,7 @@ function throughClosedPipe(args: string, dir: string): Promise<{ code: string; s
         env: {
           ...process.env,
           AGENT_BOARD_CONFIG_DIR: dir,
+          AGENT_BOARD_STATE_DIR: stateDirOf(dir),
           AGENT_BOARD_TASK: '',
           BOARD: join(BIN, 'board'),
           ERR: join(dir, 'stderr'),

@@ -39,6 +39,7 @@ import {
   seal,
 } from '@agent-board/shared';
 import { DATA_KEY, ENV_FILE, KEYS, OWNER, wireTask } from '../src/__tests__/helpers/fakes.mts';
+import { writeMarker } from '../src/migrate/marker.mts';
 
 const cliDir = fileURLToPath(new URL('..', import.meta.url));
 const version = (JSON.parse(readFileSync(join(cliDir, 'package.json'), 'utf8')) as { version: string }).version;
@@ -183,6 +184,7 @@ function board(args: string[], configDir: string, env: Record<string, string> = 
           HOME: root,
           XDG_CONFIG_HOME: join(root, 'xdg'),
           AGENT_BOARD_CONFIG_DIR: configDir,
+          AGENT_BOARD_STATE_DIR: `${configDir}-state`,
           XDG_RUNTIME_DIR: root,
           ...env,
         },
@@ -209,6 +211,7 @@ function config(
   const dir = join(root, `cfg${(configCount += 1)}`);
   mkdirSync(dir);
   writeFileSync(join(dir, 'web.json'), JSON.stringify({ url: options.webUrl ?? url }));
+  writeMarker(`${dir}-state`, version);
   const env = options.noKey
     ? 'AGENT_BOARD_TOKEN=abm_smoketoken\n'
     : options.dataKey
@@ -223,6 +226,11 @@ function config(
     );
   return dir;
 }
+
+const configured = (dir: string): Record<string, string> => ({
+  AGENT_BOARD_CONFIG_DIR: dir,
+  AGENT_BOARD_STATE_DIR: `${dir}-state`,
+});
 
 let failures = 0;
 async function check(name: string, run: () => Promise<void>): Promise<void> {
@@ -373,7 +381,7 @@ await check('a machine without a data key in env is refused, saying where to get
   assert.equal(result.code, 1);
   assert.match(
     result.stderr,
-    /the credentials file needs AGENT_BOARD_DATA_KEY \(copy it from the board's Settings page, then run "board init"\)/,
+    /the credentials file needs AGENT_BOARD_MACHINE_KEY \(run "board key enrol"\) or AGENT_BOARD_DATA_KEY \(copy it from the board's Settings page, then run "board init"\)/,
   );
 });
 await check(
@@ -620,7 +628,7 @@ await check('a tick that waits while the binary is replaced still plans a worker
         ['internal', 'dispatch', '--dry-run'],
         {
           cwd: root,
-          env: { PATH: path, HOME: root, AGENT_BOARD_CONFIG_DIR: config({ config: true }), XDG_RUNTIME_DIR: root },
+          env: { PATH: path, HOME: root, ...configured(config({ config: true })), XDG_RUNTIME_DIR: root },
           timeout: 30_000,
         },
         (error, stdout, stderr) =>
@@ -659,6 +667,7 @@ async function initThroughPipe(piped: 'token' | 'key', dir: string): Promise<Res
           PATH: path,
           HOME: root,
           AGENT_BOARD_CONFIG_DIR: dir,
+          AGENT_BOARD_STATE_DIR: `${dir}-state`,
           PIPED: piped === 'token' ? 'abm_piped' : encodeDataKey(DATA_KEY),
           FILE: file,
           BOARD: binary,
