@@ -39,7 +39,7 @@ export async function describeMachineKey(line: string): Promise<MachineKeyMateri
   return { line, publicKey, fingerprint: await machineKeyFingerprint(publicKey) };
 }
 
-function envFile(deps: KeyFileDeps): { path: string; text: string } {
+export function envFile(deps: Pick<KeyFileDeps, 'paths'>): { path: string; text: string } {
   const path = join(deps.paths.configDir, 'env');
   const info = lstatSync(path, { throwIfNoEntry: false });
   if (info === undefined || !info.isFile())

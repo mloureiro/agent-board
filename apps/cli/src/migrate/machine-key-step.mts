@@ -6,7 +6,8 @@ import { readSecretFile } from '../config/config.mts';
 import { setEnvValue } from '../config/env-edit.mts';
 import { parseEnv } from '../config/env-file.mts';
 import { errorText } from '../output/text.mts';
-import { createMachineKey } from '../setup/machine-key.mts';
+import { createMachineKey, envFile } from '../setup/machine-key.mts';
+import { SystemError } from '../setup/system.mts';
 import { writeFileAtomic } from './layout.mts';
 import type { StepContext, StepOutcome } from './steps.mts';
 
@@ -17,7 +18,17 @@ export async function runMachineKeyStep(
   transport: KeyTransport = webKeyTransport(undefined, REQUEST_TIMEOUT_MS),
 ): Promise<StepOutcome | undefined> {
   const envPath = join(context.paths.configDir, 'env');
-  const text = readSecretFile(envPath, 'credentials file');
+  readSecretFile(envPath, 'credentials file');
+  let text: string;
+  try {
+    ({ text } = envFile(context));
+  } catch (error) {
+    if (!(error instanceof SystemError)) throw error;
+    context.print(
+      `${envPath} is not a regular file, so this machine was not given a key of its own; \`board key enrol\` refuses it too, so write the key into the file it links to by hand`,
+    );
+    return undefined;
+  }
   const values = parseEnv(text);
   if (values[MACHINE_KEY_ENV] !== undefined || values[DATA_KEY_ENV] === undefined) return undefined;
   const key = await createMachineKey();

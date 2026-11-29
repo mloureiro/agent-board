@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { lstatSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { encodeDataKey, machineKeyFingerprint, publicKeyOf, decodeMachinePrivateKey } from '@agent-board/shared';
@@ -61,6 +61,22 @@ test('the step changes nothing on a machine that has a key pair already or holds
   } finally {
     rmSync(enrolled.f.dir, { recursive: true });
     rmSync(empty.f.dir, { recursive: true });
+  }
+});
+
+test('a symlinked env stays a symlink, its target is untouched and the board is not asked', async () => {
+  const { f, envPath, requests, transport, context } = machine(RAW);
+  try {
+    const target = join(f.dir, 'elsewhere-env');
+    renameSync(envPath, target);
+    symlinkSync(target, envPath);
+    await runMachineKeyStep(context, transport);
+    assert.ok(lstatSync(envPath).isSymbolicLink());
+    assert.equal(readFileSync(target, 'utf8'), RAW);
+    assert.deepEqual(requests, []);
+    assert.ok(f.printed.some((line) => line.includes('board key enrol') && line.includes('by hand')));
+  } finally {
+    rmSync(f.dir, { recursive: true });
   }
 });
 
