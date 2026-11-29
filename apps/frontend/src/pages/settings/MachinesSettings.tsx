@@ -208,101 +208,109 @@ function Machines() {
           </Alert>
         )}
         <QueryStatus query={machines} what="machines" />
-        <Table>
-          <Table.Thead>
-            <Table.Tr>
-              <Table.Th>Name</Table.Th>
-              <Table.Th>CLI</Table.Th>
-              <Table.Th>Last seen</Table.Th>
-              <Table.Th />
-            </Table.Tr>
-          </Table.Thead>
-          <Table.Tbody>
-            {(machines.data ?? []).map((m) => {
-              const request = pendingRequest(m);
-              return (
-                <Table.Tr key={m.name}>
-                  <Table.Td>
-                    <Group gap="xs">
-                      <Text size="sm">{m.shown}</Text>
-                      {m.revokedAt && (
-                        <Badge size="xs" color="red" variant="light">
-                          revoked
-                        </Badge>
-                      )}
-                      <MachineKeyBadge machine={m} />
-                    </Group>
-                    {request && <MachineFingerprint publicKey={request.publicKey} />}
-                    <MachineUsageLines machine={m} now={now} />
-                  </Table.Td>
-                  <Table.Td>
-                    <Text size="sm" c={CLIENT_COLOR[m.clientStatus]}>
-                      {clientText(m)}
-                    </Text>
-                  </Table.Td>
-                  <Table.Td>
-                    <Text size="sm" c="dimmed">
-                      {m.lastSeenAt ? ago(m.lastSeenAt) : 'never'}
-                    </Text>
-                  </Table.Td>
-                  <Table.Td>
-                    <Group gap="xs" justify="flex-end">
-                      {request && (
-                        <>
-                          <Button
-                            size="xs"
-                            variant="default"
-                            onClick={() => setApproving({ name: m.name, shown: m.shown, ...request })}
-                          >
-                            Approve
+        <Table.ScrollContainer minWidth={640}>
+          <Table>
+            <Table.Thead>
+              <Table.Tr>
+                <Table.Th>Name</Table.Th>
+                <Table.Th>CLI</Table.Th>
+                <Table.Th>Last seen</Table.Th>
+                <Table.Th />
+              </Table.Tr>
+            </Table.Thead>
+            <Table.Tbody>
+              {(machines.data ?? []).map((m) => {
+                const request = pendingRequest(m);
+                return (
+                  <Table.Tr key={m.name}>
+                    <Table.Td>
+                      <Group gap="xs">
+                        <Text size="sm">{m.shown}</Text>
+                        {m.revokedAt && (
+                          <Badge size="xs" color="red" variant="light">
+                            revoked
+                          </Badge>
+                        )}
+                        <MachineKeyBadge machine={m} />
+                      </Group>
+                      {request && <MachineFingerprint publicKey={request.publicKey} />}
+                      <MachineUsageLines machine={m} now={now} />
+                    </Table.Td>
+                    <Table.Td>
+                      <Text size="sm" c={CLIENT_COLOR[m.clientStatus]}>
+                        {clientText(m)}
+                      </Text>
+                    </Table.Td>
+                    <Table.Td>
+                      <Text size="sm" c="dimmed">
+                        {m.lastSeenAt ? ago(m.lastSeenAt) : 'never'}
+                      </Text>
+                    </Table.Td>
+                    <Table.Td>
+                      <Group gap="xs" justify="flex-end">
+                        {request && (
+                          <>
+                            <Button
+                              size="xs"
+                              variant="default"
+                              onClick={() => setApproving({ name: m.name, shown: m.shown, ...request })}
+                            >
+                              Approve
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="subtle"
+                              loading={rejectKey.isPending && rejectKey.variables?.name === m.name}
+                              onClick={() =>
+                                rejectKey.mutate(
+                                  { name: m.name, ...request },
+                                  { onError: () => void machines.refetch() },
+                                )
+                              }
+                            >
+                              Reject
+                            </Button>
+                          </>
+                        )}
+                        {m.shown !== INVALID_VALUE && (
+                          <Button size="xs" variant="default" onClick={() => issueFor(m.name)}>
+                            New token
                           </Button>
+                        )}
+                        {!m.revokedAt && m.shown !== INVALID_VALUE && (
+                          <Button size="xs" variant="subtle" onClick={() => setLegacyFor(m.name)}>
+                            Legacy data key
+                          </Button>
+                        )}
+                        {!m.revokedAt && (
                           <Button
                             size="xs"
                             variant="subtle"
-                            loading={rejectKey.isPending && rejectKey.variables?.name === m.name}
+                            color="red"
                             onClick={() =>
-                              rejectKey.mutate({ name: m.name, ...request }, { onError: () => void machines.refetch() })
+                              modals.openConfirmModal({
+                                title:
+                                  m.shown === INVALID_VALUE ? 'Revoke this machine’s token?' : `Revoke ${m.shown}?`,
+                                children: (
+                                  <Text size="sm">Its dispatcher stops working until it gets a new token.</Text>
+                                ),
+                                labels: { confirm: 'Revoke', cancel: 'Cancel' },
+                                confirmProps: { color: 'red' },
+                                onConfirm: () => revoke.mutate({ name: m.name }),
+                              })
                             }
                           >
-                            Reject
+                            Revoke
                           </Button>
-                        </>
-                      )}
-                      {m.shown !== INVALID_VALUE && (
-                        <Button size="xs" variant="default" onClick={() => issueFor(m.name)}>
-                          New token
-                        </Button>
-                      )}
-                      {!m.revokedAt && m.shown !== INVALID_VALUE && (
-                        <Button size="xs" variant="subtle" onClick={() => setLegacyFor(m.name)}>
-                          Legacy data key
-                        </Button>
-                      )}
-                      {!m.revokedAt && (
-                        <Button
-                          size="xs"
-                          variant="subtle"
-                          color="red"
-                          onClick={() =>
-                            modals.openConfirmModal({
-                              title: m.shown === INVALID_VALUE ? 'Revoke this machine’s token?' : `Revoke ${m.shown}?`,
-                              children: <Text size="sm">Its dispatcher stops working until it gets a new token.</Text>,
-                              labels: { confirm: 'Revoke', cancel: 'Cancel' },
-                              confirmProps: { color: 'red' },
-                              onConfirm: () => revoke.mutate({ name: m.name }),
-                            })
-                          }
-                        >
-                          Revoke
-                        </Button>
-                      )}
-                    </Group>
-                  </Table.Td>
-                </Table.Tr>
-              );
-            })}
-          </Table.Tbody>
-        </Table>
+                        )}
+                      </Group>
+                    </Table.Td>
+                  </Table.Tr>
+                );
+              })}
+            </Table.Tbody>
+          </Table>
+        </Table.ScrollContainer>
         <Group align="flex-end">
           <TextInput
             label="Add a machine"
