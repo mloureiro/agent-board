@@ -580,6 +580,21 @@ test('the machine key line says granted, waiting with the fingerprint, rejected 
   assert.equal(stillWorking.find((result) => result.name === 'shared data key')?.level, 'warn');
   assert.equal(hasFailure(stillWorking), false);
 
+  const sharedOf = (results: CheckResult[]) => results.filter((result) => result.name === 'shared data key');
+  const grantedWithBoardsKey = sharedOf(await run('granted', both));
+  assert.equal(grantedWithBoardsKey.length, 1);
+  assert.match(grantedWithBoardsKey[0]?.hint ?? '', /next dispatch tick removes it/);
+  const otherKey = encodeDataKey(new Uint8Array(32).fill(7));
+  const stale = {
+    ...GOOD,
+    ...envOf(`AGENT_BOARD_MACHINE_KEY=${MACHINE_KEY_TEXT}`, `AGENT_BOARD_DATA_KEY=${otherKey}`),
+  };
+  const grantedWithStaleKey = sharedOf(await run('granted', stale));
+  assert.ok(
+    grantedWithStaleKey.some((result) => /remove AGENT_BOARD_DATA_KEY from env by hand/.test(result.hint ?? '')),
+  );
+  assert.ok(sharedOf(await run('pending', stale)).every((result) => !/by hand/.test(result.hint ?? '')));
+
   const printed = [...pending, ...granted].map(formatResult).join('\n');
   assert.ok(!printed.includes(MACHINE_KEY_TEXT));
 });

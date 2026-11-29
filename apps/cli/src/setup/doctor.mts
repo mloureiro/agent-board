@@ -381,7 +381,7 @@ function readCredentials({ configDir, readText, mode }: DoctorDeps): {
             'shared data key',
             'warn',
             "env still holds the shared data key next to this machine's own key",
-            "the next dispatch tick removes it once the board has approved this machine's key",
+            "once the board has approved this machine's key, the next dispatch tick removes it if it is the board's current data key",
           ),
     );
   return {
@@ -594,6 +594,16 @@ const checkServer: Check = async (deps) => {
       return [
         ...results,
         ...(machineKey === undefined ? [] : [machineKeyResult(checked)]),
+        ...(checked.via === 'grant' && dataKey !== undefined && !checked.sharedKeyRedundant
+          ? [
+              problem(
+                'shared data key',
+                'warn',
+                "env holds a data key that is not the board's current one, so the dispatch tick leaves it",
+                'remove AGENT_BOARD_DATA_KEY from env by hand',
+              ),
+            ]
+          : []),
         ok(
           'board key',
           checked.via === 'grant'
