@@ -211,7 +211,6 @@ const MACHINE_KEY_COLUMNS = [
   'keyGrantedKeyId',
 ] as const;
 
-/** A machine row that asks for its key again: the key columns the row has go back to none. */
 function withoutMachineKey(row: Record<string, unknown>): Record<string, unknown> {
   const copy = { ...row };
   for (const column of MACHINE_KEY_COLUMNS) if (column in copy) copy[column] = null;

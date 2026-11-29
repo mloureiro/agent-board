@@ -437,7 +437,6 @@ export async function openMachineFeeds(
     return undefined;
   }
 }
-// A note is bound to its task, its author and its kind, so one author's text can never be served as another's.
 export const machineKeyRecordBinding = (machine: string): Binding => ({
   field: 'machine.key',
   context: `machine:${machine}`,
@@ -465,6 +464,7 @@ export function parseIndexSeed(text: string): Uint8Array | undefined {
   return bytes !== null && bytes.length === INDEX_SEED_BYTES ? bytes : undefined;
 }
 
+// A note is bound to its task, its author and its kind, so one author's text can never be served as another's.
 export function noteBinding(
   field: 'note.body' | 'note.preview' | 'note.suggestion' | 'note.questions' | 'note.answers',
   taskId: string,

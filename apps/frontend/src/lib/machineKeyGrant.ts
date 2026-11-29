@@ -13,10 +13,6 @@ export interface MachineKeyGrant {
   keyId: string;
 }
 
-/**
- * Wraps the data key to the machine's public key and seals the record that names that key, both in this browser. A public
- * key that is not a point on the curve is refused as a KeyError, which the approval shows in its dialog.
- */
 export async function sealMachineKeyGrant(options: {
   keys: Keys;
   dataKey: Uint8Array;

@@ -393,16 +393,11 @@ export const machines = pgTable(
       .array()
       .notNull()
       .default(sql`'{}'::text[]`),
-    /** The public key (`abq1.`) the machine's CLI asked to be granted the data key for; clear text, null until it asks. */
     keyPublic: text('key_public'),
-    /** Where the request stands: `pending` until the user decides, then `granted` or `rejected`; null before the machine asked. */
     keyState: text('key_state').$type<'pending' | 'granted' | 'rejected'>(),
     keyRequestedAt: timestamp('key_requested_at', { withTimezone: true }),
-    /** The data key wrapped to the approved public key (`abg1.`); only the machine's private key opens it. */
     keyGrant: text('key_grant'),
-    /** The sealed record of the public key the user approved (`machine.key`), which a later grant is wrapped to. */
     keyRecord: text('key_record'),
-    /** The key id the grant wraps, so a grant for an older key is not handed out. */
     keyGrantedKeyId: text('key_granted_key_id'),
   },
   (t) => [

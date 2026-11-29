@@ -5,9 +5,7 @@
  */
 export const ENVELOPE_PATTERN = '^abe1[.][A-Za-z0-9_-]{38,}$';
 export const BLIND_INDEX_PATTERN = '^abh1[.][A-Za-z0-9_-]{43}$';
-/** A machine's public key: `abq1.` and the base64url of a 65-byte uncompressed P-256 point. */
 export const MACHINE_PUBLIC_KEY_PATTERN = '^abq1[.][A-Za-z0-9_-]{87}$';
-/** A grant: `abg1.` and the base64url of an ephemeral point, a nonce and the data key sealed, 125 bytes. */
 export const MACHINE_GRANT_PATTERN = '^abg1[.][A-Za-z0-9_-]{167}$';
 
 export interface SealedColumn {

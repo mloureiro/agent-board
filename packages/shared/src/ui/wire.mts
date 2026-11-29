@@ -165,7 +165,6 @@ export type UiMachineClientStatus = 'current' | 'outdated' | 'incompatible' | 'u
 
 export type UiMachineKeyState = 'pending' | 'granted' | 'rejected';
 
-/** A machine's request for its own key: the public key it sent and, once approved, the sealed record of the approved key. */
 export interface UiMachineKey {
   state: UiMachineKeyState;
   publicKey: string;

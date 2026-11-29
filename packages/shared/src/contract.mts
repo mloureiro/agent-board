@@ -905,21 +905,17 @@ export interface WireFeedRequestAck {
   requests: string[];
 }
 
-// The states of a machine's key: `none` before the machine asked, then the user's decision on its request.
 export const MACHINE_KEY_STATES = ['none', 'pending', 'rejected', 'granted'] as const;
 export type MachineKeyState = (typeof MACHINE_KEY_STATES)[number];
 
-// Body of request-key: the machine's public key ("abq1." value), whose private half never leaves the machine.
 export interface WireKeyRequest {
   publicKey: string;
 }
 
-// Answer of request-key: where the request stands.
 export interface WireKeyRequestResult {
   state: MachineKeyState;
 }
 
-// Answer of get-key: the board's key id (null before encryption is set up) and the machine's grant of that key, once the user approved it.
 export interface WireKeyState {
   state: MachineKeyState;
   keyId: string | null;
@@ -2025,7 +2021,6 @@ export function parseWireFeedRequestAck(value: unknown): WireFeedRequestAck {
   return { requests };
 }
 
-// Body of request-key.
 export function parseWireKeyRequest(value: unknown): WireKeyRequest {
   const obj = record(value, 'keyRequest');
   rejectUnknownKeys(obj, ['publicKey'], 'keyRequest');
@@ -2035,7 +2030,6 @@ export function parseWireKeyRequest(value: unknown): WireKeyRequest {
   return { publicKey };
 }
 
-// Answer of get-key. A grant comes only with the state `granted`.
 export function parseWireKeyState(value: unknown): WireKeyState {
   const obj = record(value, 'keyState');
   rejectUnknownKeys(obj, ['state', 'keyId', 'grant'], 'keyState');

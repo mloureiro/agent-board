@@ -633,7 +633,6 @@ const machinesRouter = router({
   issue: procedure
     .input(z.object({ name: z.string().min(1).max(256) }))
     .mutation(async ({ ctx, input }) => ({ token: await issueToken(ctx.db, input.name) })),
-  /** Stores the data key wrapped to the public key the user approved, and the sealed record of that key; CONFLICT when the request changed. */
   grantKey: procedure
     .input(
       z.object({
@@ -645,7 +644,6 @@ const machinesRouter = router({
       }),
     )
     .mutation(({ ctx, input }) => grantKey(ctx.db, input)),
-  /** Refuses the machine's pending request for the public key the user was shown. */
   rejectKey: procedure
     .input(z.object({ name: machineName, publicKey: machinePublicKey }))
     .mutation(({ ctx, input }) => rejectKey(ctx.db, input.name, input.publicKey)),

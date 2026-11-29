@@ -22,7 +22,6 @@ export interface FeedRequest {
 
 const hash = (token: string): string => createHash('sha256').update(token).digest('hex');
 
-/** A machine whose token is new or revoked has no key: the request, the grant and the approved record all go. */
 const NO_KEY = {
   keyPublic: null,
   keyState: null,
@@ -146,11 +145,6 @@ export async function listMachines(db: DbOrTx, advertisedCli: string | null) {
   }));
 }
 
-/**
- * Stores the public key a machine asks to be granted the data key for. The same key again changes nothing, so a CLI may ask on
- * every start; a different key replaces the request and leaves an earlier grant and record standing until the user approves
- * the new one. Answers where the request stands.
- */
 export async function requestKey(db: DbOrTx, name: string, publicKey: string): Promise<MachineKeyState> {
   if (!(await isMachinePublicKeyOnCurve(publicKey)))
     throw new AppError('BAD_REQUEST', 'The public key is not a point on the P-256 curve.');
@@ -170,10 +164,6 @@ export async function requestKey(db: DbOrTx, name: string, publicKey: string): P
   });
 }
 
-/**
- * Where a machine's key stands, with the grant once the user approved it. A grant that wraps an older key than the board's is
- * not handed out: the machine is told the request is pending again.
- */
 export async function getKey(
   db: DbOrTx,
   name: string,
@@ -190,10 +180,6 @@ export async function getKey(
   return { state: 'pending', keyId };
 }
 
-/**
- * The user approved the machine's request: the grant and the sealed record of the approved key are stored, and only while the
- * request still holds that public key, so a request that changed meanwhile is never granted by an approval of the old one.
- */
 export async function grantKey(
   db: DbOrTx,
   input: { name: string; publicKey: string; grant: string; record: string; keyId: string },
@@ -221,7 +207,6 @@ export async function grantKey(
     throw new AppError('CONFLICT', 'The key request changed or was withdrawn; look at it again');
 }
 
-/** The user refused the machine's pending request. Refusing a request that is already refused changes nothing. */
 export async function rejectKey(db: DbOrTx, name: string, publicKey: string): Promise<void> {
   const updated = await db
     .update(machines)
