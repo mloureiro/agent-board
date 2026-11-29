@@ -324,18 +324,25 @@ jobs:
   # COPY, a lockfile the filtered install rejects, an import Vite cannot resolve but tsc accepts) fails here, not after the
   # merge, where build-and-push would fail quietly and Flux would keep the old image. It reads the cache build-and-push
   # writes on main and writes none: a pull request's cache entries are visible only to that pull request and would push
-  # main's out of the repository's cache quota.
+  # main's out of the repository's cache quota. Both platforms are built, each on a runner of its own architecture, so a
+  # break only arm64 sees fails here too.
   images:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
+        image: [agent-board-backend, agent-board-web]
+        arch: [amd64, arm64]
         include:
           - image: agent-board-backend
             dockerfile: apps/backend/Dockerfile
           - image: agent-board-web
             dockerfile: apps/frontend/Dockerfile
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -349,7 +356,7 @@ jobs:
           context: .
           file: ${{ matrix.dockerfile }}
           push: false
-          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-from: type=gha,scope=${{ matrix.image }}${{ matrix.arch == 'arm64' && '-arm64' || '' }}
 
   # Images are built only after the tests and the previous-CLI smoke test pass, so Flux never rolls out a commit that failed
   # them. A declared break skips previous-cli's steps and the job still succeeds, so only a red run blocks. A failed release
@@ -357,6 +364,9 @@ jobs:
   # a machine told to update (the backend advertises CLI_VERSION) finds it; a failed release holds them until it is retried.
   # They wait on the release's published output, not on the call's result: a macOS attempt that got no runner can leave the
   # call failed even when the retry released.
+  #
+  # Each image is built for linux/amd64 and linux/arm64 on a runner of that architecture and pushed by digest, with no tag.
+  # image-index then joins the two digests under the tags, so a tag never points at a single-platform image.
   build-and-push:
     needs: [test, previous-cli, cli-release-plan, cli-release]
     if: >-
@@ -364,7 +374,7 @@ jobs:
       && needs.test.result == 'success' && needs.previous-cli.result == 'success'
       && needs.cli-release-plan.result == 'success'
       && (needs.cli-release-plan.outputs.release != 'true' || needs.cli-release.outputs.published == 'true')
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
       packages: write
@@ -372,14 +382,92 @@ jobs:
       # One failing image must not cancel the others, or a web build could stop the backend deploy.
       fail-fast: false
       matrix:
+        image: [agent-board-backend, agent-board-web]
+        arch: [amd64, arm64]
         include:
           - image: agent-board-backend
             dockerfile: apps/backend/Dockerfile
           - image: agent-board-web
             dockerfile: apps/frontend/Dockerfile
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The backend advertises it to the machines, so they learn that a newer CLI exists.
+      - name: CLI version
+        id: cli
+        run: echo "version=$(jq -r .version apps/cli/package.json)" >> "$GITHUB_OUTPUT"
+
+      # The amd64 cache keeps the scope it had before arm64 was built, so the entries already stored stay in use.
+      - name: Build and push ${{ matrix.image }} for linux/${{ matrix.arch }}
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=ghcr.io/${{ github.repository_owner }}/${{ matrix.image }},push-by-digest=true,name-canonical=true,push=true
+          build-args: |
+            GIT_SHA=${{ github.sha }}
+            ${{ matrix.image == 'agent-board-backend' && format('CLI_VERSION={0}', steps.cli.outputs.version) || '' }}
+          cache-from: type=gha,scope=${{ matrix.image }}${{ matrix.arch == 'arm64' && '-arm64' || '' }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}${{ matrix.arch == 'arm64' && '-arm64' || '' }}
+
+      - name: Record the digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+
+      - name: Upload the digest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: digests-${{ matrix.image }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  # Joins the two platform digests of an image into one index and gives it the three tags. An image whose build failed
+  # for either platform gets no tags, and the other image is still tagged.
+  image-index:
+    needs: build-and-push
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+      && needs.build-and-push.result != 'skipped'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [agent-board-backend, agent-board-web]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download the digests
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: digests-${{ matrix.image }}-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -397,23 +485,20 @@ jobs:
         id: tag
         run: echo "tag=main-${GITHUB_SHA::8}-$(git log -1 --format=%ct)" >> "$GITHUB_OUTPUT"
 
-      # The backend advertises it to the machines, so they learn that a newer CLI exists.
-      - name: CLI version
-        id: cli
-        run: echo "version=$(jq -r .version apps/cli/package.json)" >> "$GITHUB_OUTPUT"
-
-      - name: Build and push ${{ matrix.image }}
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: ${{ matrix.dockerfile }}
-          push: true
-          build-args: |
-            GIT_SHA=${{ github.sha }}
-            ${{ matrix.image == 'agent-board-backend' && format('CLI_VERSION={0}', steps.cli.outputs.version) || '' }}
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}:latest
-            ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}:${{ github.sha }}
-            ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}:${{ steps.tag.outputs.tag }}
-          cache-from: type=gha,scope=${{ matrix.image }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+      - name: Create and push the index of ${{ matrix.image }}
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          cd "$RUNNER_TEMP/digests"
+          count=$(find . -type f | wc -l)
+          if [ "$count" -ne 2 ]; then
+            echo "expected a digest for linux/amd64 and one for linux/arm64, found $count" >&2
+            exit 1
+          fi
+          # shellcheck disable=SC2046
+          docker buildx imagetools create \
+            -t "$IMAGE:latest" -t "$IMAGE:$GITHUB_SHA" -t "$IMAGE:$TAG" \
+            $(printf "$IMAGE@sha256:%s " *)
+          docker buildx imagetools inspect "$IMAGE:$TAG"

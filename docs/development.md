@@ -45,7 +45,7 @@ pnpm typecheck && pnpm lint && pnpm format:check && pnpm test
 - **The command reference** in [cli.md](cli.md) is generated from the commander program. A test fails when it is stale. Regenerate it with `pnpm --filter @agent-board/cli run docs`.
 - **The example files** in `apps/cli/examples` are embedded in the CLI for `board example` through `examples/examples.json`. A test fails when it differs from the files. Regenerate it with `pnpm --filter @agent-board/cli run examples`.
 - **The binary**: `pnpm --filter @agent-board/cli test:binary` builds one for this host and runs it the way a worker machine would. CI does the same in its `binary` job.
-- **The images**: a pull request builds the two Dockerfiles in CI's `images` job without pushing them, so a Dockerfile that misses a new file or a Vite-only break fails before the merge. Locally: `docker build -f apps/<app>/Dockerfile .` from the repository root.
+- **The images**: a pull request builds the two Dockerfiles in CI's `images` job without pushing them, for `linux/amd64` and `linux/arm64` on a runner of each architecture, so a Dockerfile that misses a new file or a Vite-only break fails before the merge. Locally: `docker build -f apps/<app>/Dockerfile .` from the repository root.
 - **macOS**: the process supervisor, the portable `readNoteFile` and the launchd agents are tested on Linux too (real detached processes, injected `launchctl`). The `cli-macos` job of CI runs the whole CLI suite on a Mac (on a pull request it does not fail the run: it is not a required check, and macOS runners are sometimes not available; look at the job itself when the change touches the worker), builds `board-darwin-arm64`, runs `test:binary` and `apps/cli/scripts/macos-smoke.sh`, which lints the agents `board setup` writes with `plutil` and has launchd load a throwaway agent when the runner has a `gui` domain.
 
 ## CLI layout
@@ -105,7 +105,7 @@ The workflow refuses to run outside `main`. It checks that the version is `x.y.z
 
 The tag is lightweight and unsigned. The tags `cli-v0.3.0` to `cli-v0.8.0` were signed by hand. The integrity of a release is meant to come from GitHub's immutable releases, under which a published release cannot change its assets or its tag. They are not enabled in the repository settings yet. Check one with `gh release verify cli-v<version>`, and a downloaded file with `gh release verify-asset cli-v<version> <file>`.
 
-If the release fails, the images are held. Use "Re-run failed jobs" on the CI run, or run the Release CLI workflow by hand (`workflow_dispatch`) from `main`, which releases the head of `main`. Once the release is published, re-run the failed `build-and-push` of the CI run if it was not started again. Machines then run `board self-update`, and the listener needs a restart (`board setup` does that when the unit changed).
+If the release fails, the images are held. Use "Re-run failed jobs" on the CI run, or run the Release CLI workflow by hand (`workflow_dispatch`) from `main`, which releases the head of `main`. Once the release is published, re-run the failed `build-and-push` and `image-index` of the CI run if they were not started again (`build-and-push` pushes each platform untagged, `image-index` joins them under the tags). Machines then run `board self-update`, and the listener needs a restart (`board setup` does that when the unit changed).
 
 ## Dependencies
 

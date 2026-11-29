@@ -37,7 +37,7 @@ The Caddy image is pinned by version and digest in `ARG CADDY_IMAGE` of `apps/fr
 
 ### Images and rollout
 
-The images are `agent-board-backend` and `agent-board-web` on GHCR (`ghcr.io/codeplant-de/agent-board-*`). `.github/workflows/ci.yml` builds them on a push to `main`, only after its typecheck, lint and test job passed. A manual run builds them too. Flux image automation rolls them out.
+The images are `agent-board-backend` and `agent-board-web` on GHCR (`ghcr.io/codeplant-de/agent-board-*`). `.github/workflows/ci.yml` builds them on a push to `main`, only after its typecheck, lint and test job passed. A manual run builds them too. Each tag (`latest`, the commit sha, and the sortable `main-<sha8>-<commit time>`) is one index for `linux/amd64` and `linux/arm64`. Flux image automation rolls them out.
 
 The cluster side lives in the separate, private `codeplant-de/cloud-infra` repository: namespace, Postgres, the backend and web Deployments, IngressRoutes, the OIDC client registered at the identity provider, image policies, DNS, and a nightly `pg_dump` into the restic backup.
 
