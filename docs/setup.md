@@ -16,7 +16,7 @@ A machine that only uses the board, without running tasks, needs just `board ini
 
 ### From a release
 
-Set up encryption in the browser first (see [Encryption](encryption.md#encryption)). On the board's **Settings › Machines** page, create a token for this machine and copy your data key. Then:
+Set up encryption in the browser first (see [Encryption](encryption.md#encryption)). On the board's **Settings › Machines** page, create a token for this machine. Then:
 
 ```sh
 gh release download --repo mloureiro/agent-board --pattern install.sh -O - | sh
@@ -33,27 +33,37 @@ The checksum catches a broken or partial download. It is not a signature. Anyone
 
 #### board init
 
-`board init` asks for four things: the board's URL, the machine token, the data key and the machine name. It does not show the token or the data key as you type. At each prompt, paste one line: the bare value, or the `AGENT_BOARD_TOKEN=…` or `AGENT_BOARD_DATA_KEY=…` line as Settings › Machines offers it.
+`board init` asks for the board's URL, the machine token and the machine name. It does not show the token as you type. At the prompt, paste one line: the bare value, or the `AGENT_BOARD_TOKEN=…` line as Settings › Machines offers it.
+
+Then it gives the machine a key of its own. It makes a key pair, writes the private half to `env`, sends the board the public half and prints a line such as `this machine's key: K7QM-2XPD-9RTA-44FV`, with the page to approve it on. Open **Settings › Machines**, compare the fingerprint, and press **Approve**: your browser then wraps the data key so that only this machine's private key opens it. At a terminal `board init` waits up to 10 minutes for the approval, checking every 3 seconds, and Ctrl-C leaves the request pending. Without a terminal (a provisioning script) it sends the request, prints the fingerprint and returns, so the next step does not wait. `board doctor` shows where the request stands.
 
 It writes three files into `~/.config/agent-board`:
 
 | File          | Contents                                                                                                                              |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `web.json`    | The board's URL.                                                                                                                      |
-| `env`         | The token and the data key, mode 600. The CLI refuses a file with any other mode.                                                     |
+| `env`         | The token and the machine key, mode 600. The CLI refuses a file with any other mode.                                                  |
 | `config.json` | Written only if missing, from `apps/cli/config.example.json`: one `general` lane, the default, and no `repos`. See [Config](#config). |
 
-`env` holds two lines, `AGENT_BOARD_TOKEN=abm_...` and `AGENT_BOARD_DATA_KEY=abk1_...`. The data key is the same on every machine and never leaves your machines and browser. The CLI refuses to start without it, with a different key than the board's, or before the board has a key. `board doctor` checks all three.
+`env` holds two lines, `AGENT_BOARD_TOKEN=abm_...` and `AGENT_BOARD_MACHINE_KEY=abp1_...`. The machine key is this machine's own and never leaves it. Each process asks the board for this machine's grant and opens it in memory, so the data key is not on the disk. The CLI refuses to start with a key the board has not granted, naming the fingerprint to approve, and before the board has a data key. `board doctor` checks all of this.
 
-`board init` keeps a file that exists. With `--force` it copies the file to `<name>.bak-<timestamp>` first, replaces it, and keeps the secrets you do not give again. An `env` that has a token but no data key is completed without `--force`: `board init` asks for the missing value only.
+**The legacy data key.** A machine can still hold the shared data key instead, which is the same on every machine: give it with `--data-key-file`, or paste it at the prompt that offers it. An empty answer enrols the machine instead. A machine on the shared key runs without approval, but `board doctor` warns about it. `board key enrol` moves it to a key of its own.
+
+`board init` keeps a file that exists. With `--force` it copies the file to `<name>.bak-<timestamp>` first, replaces it, and keeps the secrets you do not give again. A machine that has a key pair gets a new one with `--force`, and that key must be approved again. An `env` that has a token but no key is completed without `--force`: `board init` asks for the missing value only.
 
 For a script, pass everything as flags:
 
 ```sh
-board init --url https://board.codeplant.de --token-file <file> --data-key-file <file> --machine <name>
+board init --url https://board.codeplant.de --token-file <file> --machine <name>
 ```
 
-A secret never goes on the command line. A file given with `--token-file` or `--data-key-file` can hold both lines, and one of the two can be `/dev/stdin`.
+A secret never goes on the command line. A file given with `--token-file` (or `--data-key-file`, for the legacy key) can hold both lines, and one of the two can be `/dev/stdin`.
+
+#### board key
+
+`board key enrol` does what `board init` does for the key, on a machine that is set up already: it makes a key pair after a backup of the config files, writes `AGENT_BOARD_MACHINE_KEY` to `env`, asks the board for the key and prints the fingerprint to approve. Run again on a machine that has a key, it asks for the same key again and changes nothing. `--force` makes a new key pair; the new key must be approved, and the old one stops working once it is. `board key status` prints whether the board granted this machine its key, the fingerprint and the board's key id. Neither runs inside a board run.
+
+A board server that has not been updated to this release cannot grant keys. A machine with a shared data key keeps working on it. A machine with only its own key fails with an error that tells you to update the board server.
 
 #### board setup
 
@@ -89,7 +99,7 @@ journalctl --user -u agent-board-watch
 
 #### board doctor
 
-`board doctor` checks the whole machine: config, token, data key, the server and its API range, the worker tools and the units. From a checkout it also checks Node.
+`board doctor` checks the whole machine: config, token, the machine key (a `machine key` line: granted, waiting for approval or rejected) and a `shared data key` warning on a machine that still holds the shared one, the server and its API range, the worker tools and the units. From a checkout it also checks Node.
 
 A key in `config.json` that the CLI does not read is a warning that names the nearest known key. That covers a typo such as `inactivityMinuts` and a key a newer version dropped. The warning appears in `board doctor` and as a `WARN config.json:` line at the start of every dispatch tick. It never stops the machine, and the setting keeps its default.
 
@@ -180,7 +190,7 @@ On macOS 13 and later, System Settings, General, Login Items lets you switch bac
 - It deletes the installed `board`: `~/.local/bin/board`, or `$BOARD_INSTALL_DIR/board`. For a checkout install that is the link `install.sh` made; the checkout itself stays.
 - Workers that are running keep running until they end.
 
-It keeps the config directory, the state directory and the run directory (see [Files](#files)). `install.sh` and `board setup --enable` then bring the machine back as it was. `--include-optional` removes them too, and refuses a directory that is the home directory or holds it (exit 1). The config directory's `env` holds the data key, so keep a copy of it first if the machine may need it again.
+It keeps the config directory, the state directory and the run directory (see [Files](#files)). `install.sh` and `board setup --enable` then bring the machine back as it was. `--include-optional` removes them too, and refuses a directory that is the home directory or holds it (exit 1). The config directory's `env` holds the machine key, which cannot be made again without a new approval, so keep a copy of it first if the machine may need it again.
 
 ```sh
 board uninstall --dry-run            # print what would be stopped and removed, change nothing
@@ -246,7 +256,7 @@ Made only when a step applies, before anything changes, in `backups/<time>-<kind
 - the previous binary (an update only), every file directly in the config directory (`web.json`, `env`, `config.json`), and the unit files (`~/.config/systemd/user`, or the three launchd plists on macOS);
 - a `manifest.json` with the versions, the API level of the old CLI and a checksum of every file.
 
-The backup holds the machine token and the data key, so the directory is mode 700 and its files mode 600. `board doctor` warns when a backup is readable by others. The 3 newest backups stay after a migration ends or a server move, and one a journal names is never removed.
+The backup holds the machine token and the machine key (and the shared data key on a machine that still has it), so the directory is mode 700 and its files mode 600. `board doctor` warns when a backup is readable by others. The 3 newest backups stay after a migration ends or a server move, and one a journal names is never removed.
 
 #### When a step stops
 
@@ -314,7 +324,9 @@ Before it changes anything it checks the target, and each failure ends with `not
 
 It then asks the board you leave which other machines it still lists (`machine.list`). Any other machine seen in the last 15 minutes is named, with the warning that it keeps claiming tasks there until it runs the command too. A board without `machine.list`, or one that does not answer, gives `cannot tell whether other machines still use <source>`; the move goes on either way.
 
-After you confirm (default no), it takes the migration lock and backs up the config files and the unit files as a backup of kind `server` (the same directory as the [other backups](#the-backup)). It rewrites `url` in `web.json` and nothing else in it, keeping the file's mode, through a staged file renamed into place, and refuses before writing anything when `web.json` is a symlink. `env` (the token and the data key), `config.json` and the units stay as they are: the feeds, the worker and its units read the URL from `web.json`, so they talk to the target from the next run on, and nothing is copied between the boards. It restarts the listener and the watch unit and checks the target once more. When that check fails it prints the error, that this machine points at the target now, and the command that points it back.
+A machine that has its own key asks the target for that key too, before it repoints, and prints the fingerprint to approve in **Settings › Machines** on the target. Until it is approved the machine cannot read that board. A machine that still holds the shared data key keeps working on it meanwhile.
+
+After you confirm (default no), it takes the migration lock and backs up the config files and the unit files as a backup of kind `server` (the same directory as the [other backups](#the-backup)). It rewrites `url` in `web.json` and nothing else in it, keeping the file's mode, through a staged file renamed into place, and refuses before writing anything when `web.json` is a symlink. `env` (the token and the machine key or data key), `config.json` and the units stay as they are: the feeds, the worker and its units read the URL from `web.json`, so they talk to the target from the next run on, and nothing is copied between the boards. It restarts the listener and the watch unit and checks the target once more. When that check fails it prints the error, that this machine points at the target now, and the command that points it back.
 
 What the state directory keeps across the move:
 
@@ -364,6 +376,19 @@ From then on `board self-update` takes releases from the fork. `board --version`
 
 `board --version` ends with where the CLI updates from: `updates from mloureiro/agent-board` for a release binary, `updates with git pull` for a checkout. The CLI alone changes. A script that matches the whole line needs the new ending; one that matches `(api <n>` still works.
 
+### A key for each machine (CLI 0.42.0)
+
+Additive: no `MIN_CLIENT` change, and the server needs the feature `machine.key-grant`. Deploy the server first. A CLI of 0.42.0 on a server without it keeps a machine that holds the shared data key working on that key, and refuses a machine that has only its own key with an error that tells you to update the board server. An older CLI keeps working on the shared data key against the new server.
+
+- **`board self-update` runs the step `machine-key`**, which needs no one. On a machine that holds the shared data key and no key of its own, it makes a key pair, writes `AGENT_BOARD_MACHINE_KEY` to `env`, asks the board for the key and prints `this machine has a key of its own now: <fingerprint>`. If the board cannot be reached or does not know the request yet, it says so and finishes anyway, and the next dispatch tick asks again.
+- **Approve each machine in Settings › Machines**, comparing the fingerprint with the one the machine printed or `board key status` shows. Until then the machine keeps working on the shared data key.
+- **Once the grant opens** and names the key the board holds, the next dispatch tick backs up the config files (a backup of kind `key`) and removes `AGENT_BOARD_DATA_KEY` from `env`. A rollback refuses a newest backup of that kind, because an older CLI cannot open the key the machine holds now, and names the directory to restore by hand.
+- **`board init` enrols by default** and `board key enrol` and `board key status` are new: see [board key](#board-key). The shared data key is the legacy path.
+- **`board doctor` gains** a `machine key` line and a `shared data key` warning on a machine that still holds the shared key.
+- **Restart the listener** on each machine (see [Restarting the listener](#restarting-the-listener)).
+
+This release does not rotate the data key: a machine you revoke has lost its token and its grant, but a copy of the data key it read before stays valid.
+
 ### Rollback holds, hold clearing and backup pruning (CLI 0.41.0)
 
 The CLI alone changes; the server needs no deploy. `board self-update --rollback` holds auto-update through the running release when a later update brought no steps, so the next tick no longer reinstalls it. A plain `board self-update` keeps the hold when you decline the migration prompt or `gh` is not logged in, and lifts it only after the binary was replaced or the installed release is already the newest. `board self-update --server` keeps only the 3 newest backups, like a migration does.
@@ -386,7 +411,7 @@ The CLI alone changes. No release declares a migration step yet, so updating to 
 
 - `board self-update --resume` runs the steps a stopped migration still lists, then restarts the listener and the watch unit. With nothing to run it prints `nothing to resume`. It works on a checkout too, cannot be combined with `--check`, and from a terminal refuses while workers run.
 - The state directory (`~/.local/state/agent-board`, or `AGENT_BOARD_STATE_DIR`) gains `migration/applied.json`, the version whose steps are applied, written by `board init` on a new machine and by `board self-update --resume` on an older one. A machine that has a `web.json` and no marker counts from 0.37.0, so it receives every step declared after that release.
-- A migration that has steps to run first copies `web.json`, `env`, `config.json` and the unit files into `backups/<time>-<kind>-<from>-<to>/` in the state directory. The backup holds the machine token and the data key, so the directory is mode 700 and its files mode 600. The three newest backups stay.
+- A migration that has steps to run first copies `web.json`, `env`, `config.json` and the unit files into `backups/<time>-<kind>-<from>-<to>/` in the state directory. The backup holds the machine token and the machine key (and the shared data key on a machine that still has it), so the directory is mode 700 and its files mode 600. The three newest backups stay.
 - While a migration is unfinished, `migration/journal.json` lists its steps and the ones done. `board self-update --resume` reads it, and a journal it cannot read is reported with its path and changes nothing.
 
 ### Feeds, plugins and Settings › Feeds (CLI 0.34.0)
@@ -461,7 +486,7 @@ Update the server first; against an older one `push` and `rm --board` refuse wit
 
 - A machine on an older CLI ignores the board's agents and runs only its own. A task that names a board agent waits in Todo for a machine that has it.
 - The first apply on a machine moves its own definition of each board name (an `agents/` file or a `config.json` entry) to `agents.replaced/`. Push one agent at a time and check `board agents` on the other machines.
-- Read the accepted limit under [Agents on the board](workers.md#agents-on-the-board) before you push: a run that reads the data key can push a definition every machine applies.
+- Read the accepted limit under [Agents on the board](workers.md#agents-on-the-board) before you push: a run that can open the data key can push a definition every machine applies.
 
 ### Changing every setting of a schedule (CLI 0.30.0)
 
@@ -858,7 +883,7 @@ The config directory is `~/.config/agent-board` (`AGENT_BOARD_CONFIG_DIR`):
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
 | `config.json`      | The machine settings above.                                                                                                          |
 | `web.json`         | The board's `url`. Plain `http` is refused except for localhost.                                                                     |
-| `env`              | The token and the data key.                                                                                                          |
+| `env`              | The token and the machine key.                                                                                                       |
 | `agents/`          | Agent definitions as files, one per agent.                                                                                           |
 | `agents.board/`    | The board's agent definitions as this machine applied them, and `state.json` with the version and hashes. Written by the apply only. |
 | `agents.replaced/` | Local definitions an apply moved aside for the board's. Nothing reads them.                                                          |
