@@ -26,6 +26,8 @@ export type Field =
   | 'machine.catalog'
   | 'machine.usage'
   | 'machine.feeds'
+  | 'machine.key'
+  | 'key.index'
   | 'agents.shared'
   | 'links'
   | 'titles'
@@ -139,29 +141,50 @@ export function generateDataKey(): Uint8Array {
   return randomBytes(KEY_BYTES);
 }
 
-export async function deriveKeys(dataKey: Uint8Array, owner: string, options: { index?: boolean } = {}): Promise<Keys> {
-  assertNoNul(owner, 'owner');
-  const { subtle } = globalThis.crypto;
-  const master = await subtle.importKey('raw', assertKeyBytes(dataKey, 'data key'), 'HKDF', false, [
+const hkdfParams = (purpose: string) => ({
+  name: 'HKDF',
+  hash: 'SHA-256',
+  salt: HKDF_SALT,
+  info: utf8(`agent-board/v1/${purpose}`),
+});
+
+const importMaster = (dataKey: Uint8Array): Promise<CryptoKey> =>
+  globalThis.crypto.subtle.importKey('raw', assertKeyBytes(dataKey, 'data key'), 'HKDF', false, [
     'deriveBits',
     'deriveKey',
   ]);
-  const hkdf = (purpose: string) => ({
-    name: 'HKDF',
-    hash: 'SHA-256',
-    salt: HKDF_SALT,
-    info: utf8(`agent-board/v1/${purpose}`),
-  });
+
+export async function indexSeedOf(dataKey: Uint8Array): Promise<Uint8Array> {
+  const bits = await globalThis.crypto.subtle.deriveBits(hkdfParams('index'), await importMaster(dataKey), 256);
+  return new Uint8Array(bits);
+}
+
+export async function deriveKeys(
+  dataKey: Uint8Array,
+  owner: string,
+  options: { index?: boolean; indexSeed?: Uint8Array } = {},
+): Promise<Keys> {
+  assertNoNul(owner, 'owner');
+  const { subtle } = globalThis.crypto;
+  const master = await importMaster(dataKey);
   const aes = (purpose: string): Promise<CryptoKey> =>
-    subtle.deriveKey(hkdf(purpose), master, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    subtle.deriveKey(hkdfParams(purpose), master, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  const hmac = (): Promise<CryptoKey> =>
+    options.indexSeed
+      ? subtle.importKey(
+          'raw',
+          assertKeyBytes(options.indexSeed, 'index seed'),
+          { name: 'HMAC', hash: 'SHA-256' },
+          false,
+          ['sign'],
+        )
+      : subtle.deriveKey(hkdfParams('index'), master, { name: 'HMAC', hash: 'SHA-256', length: 256 }, false, ['sign']);
 
   const [enc, transcript, idBits, index] = await Promise.all([
     aes('enc'),
     aes('transcript'),
-    subtle.deriveBits(hkdf('id'), master, 256),
-    options.index
-      ? subtle.deriveKey(hkdf('index'), master, { name: 'HMAC', hash: 'SHA-256', length: 256 }, false, ['sign'])
-      : undefined,
+    subtle.deriveBits(hkdfParams('id'), master, 256),
+    options.index ? hmac() : undefined,
   ]);
   const keyId = Array.from(new Uint8Array(idBits).subarray(0, 8), (byte) => byte.toString(16).padStart(2, '0')).join(
     '',

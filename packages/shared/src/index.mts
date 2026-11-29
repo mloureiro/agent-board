@@ -7,6 +7,7 @@ export * from './prompt.mts';
 export * from './time.mts';
 export * from './crypto.mts';
 export * from './keys.mts';
+export * from './machineKey.mts';
 export * from './events.mts';
 export * from './sealing.mts';
 export * from './catalog.mts';

@@ -1050,6 +1050,8 @@ export const SEALED_LIMITS: Record<Field, number> = {
   'machine.catalog': 256 * 1024,
   'machine.usage': 64 * 1024,
   'machine.feeds': 320 * 1024,
+  'machine.key': 1024,
+  'key.index': 64,
   'agents.shared': 256 * 1024,
   links: 512 * 1024,
   titles: 512 * 1024,
