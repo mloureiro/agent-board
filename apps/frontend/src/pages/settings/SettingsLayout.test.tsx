@@ -15,6 +15,7 @@ import {
 import { TRPCClientError } from '@trpc/client';
 import { MantineProvider } from '@mantine/core';
 import { ModalsProvider } from '@mantine/modals';
+import { notifications } from '@mantine/notifications';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -132,6 +133,8 @@ vi.mock('../../lib/trpc', () => ({
   }),
 }));
 
+const actualTrpc = await vi.importActual<typeof import('../../lib/trpc')>('../../lib/trpc');
+
 const PASSPHRASE = 'correct horse battery staple';
 let setup: KeySetup;
 let held: Keys;
@@ -142,7 +145,14 @@ function renderPage(path = '/settings/machines') {
     <MemoryRouter initialEntries={[path]}>
       <MantineProvider>
         <ModalsProvider>
-          <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <QueryClientProvider
+            client={
+              new QueryClient({
+                defaultOptions: { queries: { retry: false } },
+                mutationCache: actualTrpc.createClients().queryClient.getMutationCache(),
+              })
+            }
+          >
             <AccountDeletedProvider>
               <KeyProvider keys={held} lock={lock}>
                 <Routes>
@@ -179,6 +189,8 @@ beforeAll(async () => {
   held = made.keys;
   sealedByBrowser = await sealerFor(made.keys)(TITLE, 'sealed in the browser');
 });
+
+afterEach(() => vi.restoreAllMocks());
 
 beforeEach(() => {
   authConfig.current = { login: false };
@@ -390,6 +402,31 @@ describe('a machine asking for its own key', () => {
     await askFor('Approve', 'Approve', PASSPHRASE);
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     await waitFor(() => expect(listed.count).toBeGreaterThan(1));
+  });
+
+  it('tells the user once, in yellow, that the request changed', async () => {
+    const show = vi.spyOn(notifications, 'show').mockReturnValue('id');
+    grantKey.mockRejectedValue(
+      new TRPCClientError('conflict', { result: { error: { data: { code: 'CONFLICT' } } } } as never),
+    );
+    machines.current = [request(machine.publicKey)];
+    renderPage();
+    await askFor('Approve', 'Approve', PASSPHRASE);
+    await waitFor(() => expect(show).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(show).toHaveBeenCalledTimes(1);
+    expect(show).toHaveBeenCalledWith({ color: 'yellow', message: 'The request changed. Check the new fingerprint.' });
+  });
+
+  it('still shows an approval that fails for another reason', async () => {
+    const show = vi.spyOn(notifications, 'show').mockReturnValue('id');
+    grantKey.mockRejectedValue(
+      new TRPCClientError('forbidden', { result: { error: { data: { code: 'FORBIDDEN' } } } } as never),
+    );
+    machines.current = [request(machine.publicKey)];
+    renderPage();
+    await askFor('Approve', 'Approve', PASSPHRASE);
+    await waitFor(() => expect(show).toHaveBeenCalledWith(expect.objectContaining({ color: 'red', title: 'Failed' })));
   });
 
   it('rejects the request it shows', async () => {

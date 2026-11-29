@@ -19,13 +19,13 @@ import { modals } from '@mantine/modals';
 import { notifications } from '@mantine/notifications';
 import { IconCheck, IconCopy, IconKey } from '@tabler/icons-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { TRPCClientError } from '@trpc/client';
 import { useState } from 'react';
 import { KeyError, type Machine } from '@agent-board/shared/ui';
 import { exportDataKey } from '../../crypto/unlocker';
 import { useKeys } from '../../crypto/KeyContext';
 import { PassphraseModal } from '../../crypto/PassphraseModal';
 import { CLIENT_COLOR, clientText } from '../../lib/clientStatus';
+import { isConflict } from '../../lib/conflict';
 import { sealMachineKeyGrant } from '../../lib/machineKeyGrant';
 import { MachineUsageLines } from '../../components/MachineUsageLines';
 import { QueryStatus } from '../../components/QueryStatus';
@@ -57,9 +57,6 @@ const pendingRequest = (machine: Machine): { publicKey: string } | null =>
     ? { publicKey: machine.key.publicKey }
     : null;
 
-const isConflict = (error: unknown): boolean =>
-  error instanceof TRPCClientError && (error.data as { code?: string } | undefined)?.code === 'CONFLICT';
-
 function Machines() {
   const trpc = useTRPC();
   const machines = useQuery(trpc.machines.list.queryOptions());
@@ -73,7 +70,7 @@ function Machines() {
   const [issued, setIssued] = useState<Enrolment | null>(null);
   const [legacyFor, setLegacyFor] = useState<string | null>(null);
   const [approving, setApproving] = useState<Approval | null>(null);
-  const grantKey = useMutation(trpc.machines.grantKey.mutationOptions());
+  const grantKey = useMutation({ ...trpc.machines.grantKey.mutationOptions(), meta: { conflictHandled: true } });
   const rejectKey = useMutation(trpc.machines.rejectKey.mutationOptions());
   const machineName = name.trim();
   const nameError = machineName !== '' && !isSafeMachineName(machineName) ? `Use ${MACHINE_NAME_RULE}` : undefined;
@@ -252,7 +249,11 @@ function Machines() {
                     <Group gap="xs" justify="flex-end">
                       {request && (
                         <>
-                          <Button size="xs" onClick={() => setApproving({ name: m.name, shown: m.shown, ...request })}>
+                          <Button
+                            size="xs"
+                            variant="default"
+                            onClick={() => setApproving({ name: m.name, shown: m.shown, ...request })}
+                          >
                             Approve
                           </Button>
                           <Button
