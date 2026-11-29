@@ -1,5 +1,7 @@
 import {
   EFFORTS,
+  isMachineGrant,
+  isMachinePublicKey,
   isModelName,
   isSafeLane,
   isSafeMachineName,
@@ -28,10 +30,12 @@ import { getKeys, replaceSlots, setupKeys } from '../services/keys';
 import { getLinkRules, setLinkRules } from '../services/linkRules';
 import { getTitleRules, setTitleRules } from '../services/titleRules';
 import {
+  grantKey,
   issueToken,
   listMachineCatalogs,
   listMachines,
   listMachineFeeds,
+  rejectKey,
   requestFeed,
   revokeMachine,
 } from '../services/machines';
@@ -127,6 +131,8 @@ const noteInput = z.object({
 });
 /** A machine name as the worker checks it: it reaches argv and unit names there, so the board takes no other shape. */
 const machineName = z.string().refine(isSafeMachineName, 'not a safe machine name');
+const machinePublicKey = z.string().refine(isMachinePublicKey, 'not a machine public key');
+const machineGrant = z.string().refine(isMachineGrant, 'not a machine key grant');
 function ruleOf(
   when: z.output<typeof repeat>,
 ): Pick<WireScheduleDraft, 'everyMs' | 'cron' | 'moreCrons' | 'timezone' | 'after'> {
@@ -627,6 +633,22 @@ const machinesRouter = router({
   issue: procedure
     .input(z.object({ name: z.string().min(1).max(256) }))
     .mutation(async ({ ctx, input }) => ({ token: await issueToken(ctx.db, input.name) })),
+  /** Stores the data key wrapped to the public key the user approved, and the sealed record of that key; CONFLICT when the request changed. */
+  grantKey: procedure
+    .input(
+      z.object({
+        name: machineName,
+        publicKey: machinePublicKey,
+        grant: machineGrant,
+        record: sealed('machine.key', 'record'),
+        keyId,
+      }),
+    )
+    .mutation(({ ctx, input }) => grantKey(ctx.db, input)),
+  /** Refuses the machine's pending request for the public key the user was shown. */
+  rejectKey: procedure
+    .input(z.object({ name: machineName, publicKey: machinePublicKey }))
+    .mutation(({ ctx, input }) => rejectKey(ctx.db, input.name, input.publicKey)),
   // Any name: a token issued before names were restricted must stay revocable, whatever its name.
   revoke: procedure
     .input(z.object({ name: z.string().min(1).max(256) }))

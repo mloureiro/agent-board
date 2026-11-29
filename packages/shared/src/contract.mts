@@ -9,6 +9,7 @@ import type { MachineUsage } from './machineUsage.mts';
 import { MAX_FEED_REQUESTS, parseFeedRequest } from './machineFeeds.mts';
 import type { MachineFeeds } from './machineFeeds.mts';
 import { isKeyId } from './keys.mts';
+import { isMachineGrant, isMachinePublicKey } from './machineKey.mts';
 import type { Answer, Question } from './questions.mts';
 import type { TranscriptBatch, WireTranscriptBatch } from './transcript.mts';
 import { isWatchId, MAX_TASK_WATCHES, parseWatchIds } from './watches.mts';
@@ -902,6 +903,27 @@ export interface WireFeedsState {
 // Body of ack-feed-requests: the requests the machine applied.
 export interface WireFeedRequestAck {
   requests: string[];
+}
+
+// The states of a machine's key: `none` before the machine asked, then the user's decision on its request.
+export const MACHINE_KEY_STATES = ['none', 'pending', 'rejected', 'granted'] as const;
+export type MachineKeyState = (typeof MACHINE_KEY_STATES)[number];
+
+// Body of request-key: the machine's public key ("abq1." value), whose private half never leaves the machine.
+export interface WireKeyRequest {
+  publicKey: string;
+}
+
+// Answer of request-key: where the request stands.
+export interface WireKeyRequestResult {
+  state: MachineKeyState;
+}
+
+// Answer of get-key: the board's key id (null before encryption is set up) and the machine's grant of that key, once the user approved it.
+export interface WireKeyState {
+  state: MachineKeyState;
+  keyId: string | null;
+  grant?: string;
 }
 
 // Answer of get-agents: the sealed agent definitions ("agents.shared") and the version they are sealed as.
@@ -2001,6 +2023,30 @@ export function parseWireFeedRequestAck(value: unknown): WireFeedRequestAck {
       `feedRequestAck.requests must be a list of at most ${MAX_FEED_REQUESTS} requests of the form <action>:<feed id>`,
     );
   return { requests };
+}
+
+// Body of request-key.
+export function parseWireKeyRequest(value: unknown): WireKeyRequest {
+  const obj = record(value, 'keyRequest');
+  rejectUnknownKeys(obj, ['publicKey'], 'keyRequest');
+  const publicKey = obj['publicKey'];
+  if (typeof publicKey !== 'string' || !isMachinePublicKey(publicKey))
+    throw new ContractError('keyRequest.publicKey must be a machine public key ("abq1." value)');
+  return { publicKey };
+}
+
+// Answer of get-key. A grant comes only with the state `granted`.
+export function parseWireKeyState(value: unknown): WireKeyState {
+  const obj = record(value, 'keyState');
+  rejectUnknownKeys(obj, ['state', 'keyId', 'grant'], 'keyState');
+  const state = member(obj, 'state', 'keyState', MACHINE_KEY_STATES);
+  const keyId = obj['keyId'];
+  if (keyId !== null && !isKeyId(keyId)) throw new ContractError('keyState.keyId is not a key id');
+  const grant = obj['grant'];
+  if (grant === undefined) return { state, keyId };
+  if (state !== 'granted' || typeof grant !== 'string' || !isMachineGrant(grant))
+    throw new ContractError('keyState.grant must be a machine key grant, and only a granted key has one');
+  return { state, keyId, grant };
 }
 
 // Answer of get-agents: the sealed document and its version, or null when the board holds none.

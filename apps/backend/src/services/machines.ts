@@ -5,13 +5,15 @@ import {
   MAX_FEED_REQUESTS,
   MIN_CLIENT,
   feedRequest,
+  isMachinePublicKeyOnCurve,
 } from '@agent-board/shared';
-import type { FeedAction } from '@agent-board/shared';
-import { and, asc, eq, isNotNull, isNull, sql } from 'drizzle-orm';
+import type { FeedAction, MachineKeyState } from '@agent-board/shared';
+import { and, asc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import { createHash, randomBytes } from 'node:crypto';
 import type { DbOrTx } from '../db/client';
 import { machines } from '../db/schema';
 import { AppError } from './errors';
+import { getKeys } from './keys';
 
 export interface FeedRequest {
   action: FeedAction;
@@ -19,6 +21,16 @@ export interface FeedRequest {
 }
 
 const hash = (token: string): string => createHash('sha256').update(token).digest('hex');
+
+/** A machine whose token is new or revoked has no key: the request, the grant and the approved record all go. */
+const NO_KEY = {
+  keyPublic: null,
+  keyState: null,
+  keyRequestedAt: null,
+  keyGrant: null,
+  keyRecord: null,
+  keyGrantedKeyId: null,
+};
 
 /** A new token for `name`, shown once; a machine that had one gets a new one and the old one stops working. */
 export async function issueToken(db: DbOrTx, name: string): Promise<string> {
@@ -49,6 +61,7 @@ export async function issueToken(db: DbOrTx, name: string): Promise<string> {
         feedsIndex: null,
         feedsUpdatedAt: null,
         feedRequests: [],
+        ...NO_KEY,
       },
     });
   return token;
@@ -116,13 +129,112 @@ export async function listMachines(db: DbOrTx, advertisedCli: string | null) {
       dirsUpdatedAt: machines.dirsUpdatedAt,
       usage: machines.usage,
       usageUpdatedAt: machines.usageUpdatedAt,
+      keyPublic: machines.keyPublic,
+      keyState: machines.keyState,
+      keyRequestedAt: machines.keyRequestedAt,
+      keyRecord: machines.keyRecord,
     })
     .from(machines)
     .orderBy(asc(machines.name));
-  return rows.map(({ clientApi, ...machine }) => ({
+  return rows.map(({ clientApi, keyPublic, keyState, keyRequestedAt, keyRecord, ...machine }) => ({
     ...machine,
     clientStatus: clientStatus({ clientVersion: machine.clientVersion, clientApi }, advertisedCli),
+    key:
+      keyState === null || keyPublic === null || keyRequestedAt === null
+        ? null
+        : { state: keyState, publicKey: keyPublic, requestedAt: keyRequestedAt, record: keyRecord },
   }));
+}
+
+/**
+ * Stores the public key a machine asks to be granted the data key for. The same key again changes nothing, so a CLI may ask on
+ * every start; a different key replaces the request and leaves an earlier grant and record standing until the user approves
+ * the new one. Answers where the request stands.
+ */
+export async function requestKey(db: DbOrTx, name: string, publicKey: string): Promise<MachineKeyState> {
+  if (!(await isMachinePublicKeyOnCurve(publicKey)))
+    throw new AppError('BAD_REQUEST', 'The public key is not a point on the P-256 curve.');
+  return db.transaction(async (tx) => {
+    const [row] = await tx
+      .select({ keyPublic: machines.keyPublic, keyState: machines.keyState })
+      .from(machines)
+      .where(eq(machines.name, name))
+      .for('update');
+    if (row === undefined) throw new AppError('NOT_FOUND', `No machine ${name}.`);
+    if (row.keyPublic === publicKey && row.keyState !== null) return row.keyState;
+    await tx
+      .update(machines)
+      .set({ keyPublic: publicKey, keyState: 'pending', keyRequestedAt: new Date() })
+      .where(eq(machines.name, name));
+    return 'pending';
+  });
+}
+
+/**
+ * Where a machine's key stands, with the grant once the user approved it. A grant that wraps an older key than the board's is
+ * not handed out: the machine is told the request is pending again.
+ */
+export async function getKey(
+  db: DbOrTx,
+  name: string,
+): Promise<{ state: MachineKeyState; keyId: string | null; grant?: string }> {
+  const [row] = await db
+    .select({ keyState: machines.keyState, keyGrant: machines.keyGrant, keyGrantedKeyId: machines.keyGrantedKeyId })
+    .from(machines)
+    .where(eq(machines.name, name));
+  const keyId = (await getKeys(db))?.keyId ?? null;
+  if (row === undefined || row.keyState === null) return { state: 'none', keyId };
+  if (row.keyState !== 'granted') return { state: row.keyState, keyId };
+  if (keyId !== null && row.keyGrant !== null && row.keyGrantedKeyId === keyId)
+    return { state: 'granted', keyId, grant: row.keyGrant };
+  return { state: 'pending', keyId };
+}
+
+/**
+ * The user approved the machine's request: the grant and the sealed record of the approved key are stored, and only while the
+ * request still holds that public key, so a request that changed meanwhile is never granted by an approval of the old one.
+ */
+export async function grantKey(
+  db: DbOrTx,
+  input: { name: string; publicKey: string; grant: string; record: string; keyId: string },
+): Promise<void> {
+  const keys = await getKeys(db);
+  if (keys === null || keys.keyId !== input.keyId)
+    throw new AppError('CONFLICT', 'The key id does not match this user’s key');
+  const updated = await db
+    .update(machines)
+    .set({
+      keyState: 'granted',
+      keyGrant: input.grant,
+      keyRecord: input.record,
+      keyGrantedKeyId: input.keyId,
+    })
+    .where(
+      and(
+        eq(machines.name, input.name),
+        eq(machines.keyPublic, input.publicKey),
+        inArray(machines.keyState, ['pending', 'granted']),
+      ),
+    )
+    .returning({ name: machines.name });
+  if (updated.length === 0)
+    throw new AppError('CONFLICT', 'The key request changed or was withdrawn; look at it again');
+}
+
+/** The user refused the machine's pending request. Refusing a request that is already refused changes nothing. */
+export async function rejectKey(db: DbOrTx, name: string, publicKey: string): Promise<void> {
+  const updated = await db
+    .update(machines)
+    .set({ keyState: 'rejected' })
+    .where(and(eq(machines.name, name), eq(machines.keyPublic, publicKey), eq(machines.keyState, 'pending')))
+    .returning({ name: machines.name });
+  if (updated.length > 0) return;
+  const [row] = await db
+    .select({ keyPublic: machines.keyPublic, keyState: machines.keyState })
+    .from(machines)
+    .where(eq(machines.name, name));
+  if (row?.keyPublic === publicKey && row.keyState === 'rejected') return;
+  throw new AppError('CONFLICT', 'The key request changed or was withdrawn; look at it again');
 }
 
 /** The owner's machines whose token still works, by name, with the sighting of each: what another machine may know of them. */
@@ -169,6 +281,7 @@ export async function revokeMachine(db: DbOrTx, name: string): Promise<void> {
       feedsIndex: null,
       feedsUpdatedAt: null,
       feedRequests: [],
+      ...NO_KEY,
     })
     .where(eq(machines.name, name));
 }

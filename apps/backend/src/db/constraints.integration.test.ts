@@ -213,6 +213,14 @@ describe('what the application role can store afterwards', () => {
     ['machine_usage_index_blind', 'an envelope as a usage index', (tx) => machine(tx, { usageIndex: ENVELOPE })],
     ['machine_feeds_sealed', 'plain feeds', (tx) => machine(tx, { feeds: '{"feeds":[]}' })],
     ['machine_feeds_index_blind', 'a plain feeds index', (tx) => machine(tx, { feedsIndex: 'abcdef' })],
+    [
+      'machine_key_record_sealed',
+      'a plain key record',
+      (tx) =>
+        tx.execute(sql`
+          insert into machine (name, token_hash, key_public, key_state, key_requested_at, key_grant, key_record, key_granted_key_id)
+          values ('laptop', 'hash', ${`abq1.${'A'.repeat(87)}`}, 'granted', now(), ${`abg1.${'A'.repeat(167)}`}, '{"publicKey":"x"}', '0123456789abcdef')`),
+    ],
     ['shared_agents_document_sealed', 'plain shared agents', (tx) => sharedAgents(tx, '{"version":1,"agents":{}}')],
     ['link_rules_document_sealed', 'plain link rules', (tx) => linkRules(tx, '{"version":1,"rules":[]}')],
     ['title_rules_document_sealed', 'plain title rules', (tx) => titleRules(tx, '{"version":1,"rules":[]}')],

@@ -43,6 +43,7 @@ export const ADDED_SERVER_FEATURES = [
   'task.title-rules',
   'task.title-rule-labels',
   'machine.list',
+  'machine.key-grant',
 ] as const;
 
 export const SERVER_FEATURES = [...BASELINE_SERVER_FEATURES, ...ADDED_SERVER_FEATURES] as const;
@@ -87,6 +88,7 @@ export const SERVER_FEATURE_LABELS: Record<ServerFeature, string> = {
   'task.title-rules': 'title rules',
   'task.title-rule-labels': 'labels from title rules',
   'machine.list': 'listing the machines of a board',
+  'machine.key-grant': 'a key of its own for each machine',
   wait: 'waiting',
 };
 

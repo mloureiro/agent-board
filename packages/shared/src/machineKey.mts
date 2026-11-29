@@ -125,6 +125,15 @@ export function isMachinePublicKey(value: string): boolean {
   }
 }
 
+export async function isMachinePublicKeyOnCurve(value: string): Promise<boolean> {
+  try {
+    await importPublic(publicPoint(value));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function machineKeyFingerprint(publicKey: string): Promise<string> {
   const point = publicPoint(publicKey);
   const input = new Uint8Array(FINGERPRINT_DOMAIN.length + point.length);

@@ -193,6 +193,8 @@ export function createPlainBoard(transport: BoardTransport, keys: Keys | null) {
     machines: {
       issue: mutation('machines.issue'),
       revoke: mutation('machines.revoke'),
+      grantKey: mutation('machines.grantKey'),
+      rejectKey: mutation('machines.rejectKey'),
       advertisedCli: query('machines.advertisedCli'),
       list: async (signal?: AbortSignal) =>
         openMachines(need(), await transport.query('machines.list', undefined, signal)),

@@ -7,6 +7,9 @@ import {
   EFFORTS,
   hasControlCharacter,
   isCronExpression,
+  isKeyId,
+  isMachineGrant,
+  isMachinePublicKey,
   isModelName,
   isSafeMachineName,
   isServerEventText,
@@ -206,27 +209,48 @@ export const taskPrRowSchema = z.object({
   createdAt: timestamp,
 });
 
-export const machineRowSchema = z.object({
-  name: machineName,
-  tokenHash: z.string().regex(/^[0-9a-f]{64}$/, 'not a sha256 hex digest'),
-  createdAt: timestamp,
-  lastSeenAt: nullable(timestamp),
-  clientVersion: nullable(plainText(64)),
-  clientApi: nullable(count),
-  revokedAt: nullable(timestamp),
-  dirs: nullable(sealed('machine.dirs', 'dirs')),
-  dirsIndex: nullable(blindIndex('dirsIndex')),
-  dirsUpdatedAt: nullable(timestamp),
-  catalog: nullable(sealed('machine.catalog', 'catalog')),
-  catalogIndex: nullable(blindIndex('catalogIndex')),
-  catalogUpdatedAt: nullable(timestamp),
-  usage: nullable(sealed('machine.usage', 'usage')),
-  usageIndex: nullable(blindIndex('usageIndex')),
-  usageUpdatedAt: nullable(timestamp),
-  feeds: nullable(sealed('machine.feeds', 'feeds')),
-  feedsIndex: nullable(blindIndex('feedsIndex')),
-  feedsUpdatedAt: nullable(timestamp),
-});
+export const machineRowSchema = z
+  .object({
+    name: machineName,
+    tokenHash: z.string().regex(/^[0-9a-f]{64}$/, 'not a sha256 hex digest'),
+    createdAt: timestamp,
+    lastSeenAt: nullable(timestamp),
+    clientVersion: nullable(plainText(64)),
+    clientApi: nullable(count),
+    revokedAt: nullable(timestamp),
+    dirs: nullable(sealed('machine.dirs', 'dirs')),
+    dirsIndex: nullable(blindIndex('dirsIndex')),
+    dirsUpdatedAt: nullable(timestamp),
+    catalog: nullable(sealed('machine.catalog', 'catalog')),
+    catalogIndex: nullable(blindIndex('catalogIndex')),
+    catalogUpdatedAt: nullable(timestamp),
+    usage: nullable(sealed('machine.usage', 'usage')),
+    usageIndex: nullable(blindIndex('usageIndex')),
+    usageUpdatedAt: nullable(timestamp),
+    feeds: nullable(sealed('machine.feeds', 'feeds')),
+    feedsIndex: nullable(blindIndex('feedsIndex')),
+    feedsUpdatedAt: nullable(timestamp),
+    keyPublic: nullable(z.string().refine(isMachinePublicKey, 'not a machine public key')),
+    keyState: nullable(z.enum(['pending', 'granted', 'rejected'])),
+    keyRequestedAt: nullable(timestamp),
+    keyGrant: nullable(z.string().refine(isMachineGrant, 'not a machine key grant')),
+    keyRecord: nullable(sealed('machine.key', 'keyRecord')),
+    keyGrantedKeyId: nullable(z.string().refine(isKeyId, 'not a key id')),
+  })
+  .superRefine((row, ctx) => {
+    const requested = [row.keyPublic, row.keyState, row.keyRequestedAt].map((value) => value !== null);
+    if (requested.some((present) => present !== requested[0]))
+      ctx.addIssue({
+        code: 'custom',
+        path: ['keyState'],
+        message: 'a key request has a public key, a state and a time',
+      });
+    const granted = [row.keyGrant, row.keyRecord, row.keyGrantedKeyId].map((value) => value !== null);
+    if (granted.some((present) => present !== granted[0]))
+      ctx.addIssue({ code: 'custom', path: ['keyGrant'], message: 'a grant comes with its record and key id' });
+    if (row.keyState === 'granted' && row.keyGrant === null)
+      ctx.addIssue({ code: 'custom', path: ['keyGrant'], message: 'a granted key has a grant' });
+  });
 
 /** The version is in the binding of the document, so it comes in as it was; a board that has its own keeps it. */
 export const sharedAgentsRowSchema = z.object({

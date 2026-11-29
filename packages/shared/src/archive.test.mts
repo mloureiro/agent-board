@@ -25,6 +25,7 @@ import {
   inputBinding,
   machineCatalogBinding,
   machineDirsBinding,
+  machineKeyRecordJson,
   machineUsageBinding,
   noteBinding,
   prBinding,
@@ -435,6 +436,35 @@ test('the three documents of a machine are sealed again and their blind indexes 
   assert.equal(out['dirsIndex'], row.dirsIndex);
   assert.equal(out['catalogIndex'], row.catalogIndex);
   assert.equal(out['usageIndex'], row.usageIndex);
+});
+
+test('the key of a machine goes back to none under another owner, and a row without key columns gains none', async () => {
+  const name = 'laptop.home';
+  const publicKey = 'abq1.' + 'A'.repeat(87);
+  const keyed = {
+    name,
+    keyPublic: publicKey,
+    keyState: 'granted',
+    keyRequestedAt: '2026-11-29T10:00:00Z',
+    keyGrant: 'abg1.' + 'G'.repeat(167),
+    keyRecord: await seal(alice, 'machine.key', `machine:${name}`, machineKeyRecordJson(publicKey)),
+    keyGrantedKeyId: '0123456789abcdef',
+  };
+  const { row: out, unreadable } = await reseal('machine', keyed);
+  assert.deepEqual(unreadable, []);
+  assert.deepEqual(
+    [
+      out['keyPublic'],
+      out['keyState'],
+      out['keyRequestedAt'],
+      out['keyGrant'],
+      out['keyRecord'],
+      out['keyGrantedKeyId'],
+    ],
+    [null, null, null, null, null, null],
+  );
+  const { row: bare } = await reseal('machine', { name, tokenHash: 'ff' });
+  assert.deepEqual(bare, { name, tokenHash: 'ff' });
 });
 
 test('a machine whose name is not a machine name has unreadable documents', async () => {

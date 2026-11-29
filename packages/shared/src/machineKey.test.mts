@@ -15,6 +15,7 @@ import {
   generateMachineKey,
   isMachineGrant,
   isMachinePublicKey,
+  isMachinePublicKeyOnCurve,
   machineKeyFingerprint,
   publicKeyOf,
   unwrapForMachine,
@@ -138,6 +139,9 @@ test('a point that is not on the curve is refused when a key is wrapped to it', 
     point.writeUInt8(point.readUInt8(64) ^ 1, 64);
   });
   assert.ok(isMachinePublicKey(offCurve));
+  assert.equal(await isMachinePublicKeyOnCurve(offCurve), false);
+  assert.equal(await isMachinePublicKeyOnCurve(GENERATOR), true);
+  assert.equal(await isMachinePublicKeyOnCurve('abq1.short'), false);
   await assert.rejects(
     wrapForMachine({
       owner: 'alice',
