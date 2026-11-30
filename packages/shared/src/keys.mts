@@ -139,7 +139,6 @@ const MAX_ROTATION_TABLES = 32;
 
 function parseRotationState(value: unknown): KeyRotationState {
   if (!isRecord(value)) throw new ContractError('rotation must be a JSON object');
-  rejectUnknownKeys(value, ['newKeyId', 'startedAt', 'slots', 'done', 'cursor'], 'rotation');
   const { startedAt, done, cursor } = value;
   if (typeof startedAt !== 'string' || startedAt.length > 64)
     throw new ContractError('rotation.startedAt must be a time');
@@ -152,7 +151,6 @@ function parseRotationState(value: unknown): KeyRotationState {
   let parsedCursor: KeyRotationCursor | null = null;
   if (cursor !== null) {
     if (!isRecord(cursor)) throw new ContractError('rotation.cursor must be null or a JSON object');
-    rejectUnknownKeys(cursor, ['table', 'after'], 'rotation.cursor');
     const { table, after } = cursor;
     if (typeof table !== 'string' || table.length > 64 || typeof after !== 'string' || after.length > 1024)
       throw new ContractError('rotation.cursor must name a table and a position');
@@ -170,8 +168,8 @@ function parseRotationState(value: unknown): KeyRotationState {
 // What `keys.get` stored: the key setup, and the rotation fields a server before key rotation does not send.
 export function parseStoredKeys(value: unknown): StoredKeys {
   if (!isRecord(value)) throw new ContractError('keys must be a JSON object');
-  const { previousKeyId, index, rotation, ...setup } = value;
-  const { keyId, slots } = parseKeySetup(setup);
+  const { previousKeyId, index, rotation } = value;
+  const { keyId, slots } = parseKeySetup({ keyId: value['keyId'], slots: value['slots'] });
   if (previousKeyId !== undefined && previousKeyId !== null && !isKeyId(previousKeyId))
     throw new ContractError('previousKeyId must be null or a key id');
   if (index !== undefined && index !== null && (typeof index !== 'string' || !isEnvelope(index)))

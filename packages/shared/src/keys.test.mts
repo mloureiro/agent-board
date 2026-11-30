@@ -99,13 +99,27 @@ test('parseStoredKeys reads what a server before rotation sent as an unrotated b
   for (const bad of [
     { index: 'plain' },
     { previousKeyId: 'xyz' },
-    { rotation: { ...rotation, extra: 1 } },
     { rotation: { ...rotation, newKeyId: 'xyz' } },
     { rotation: { ...rotation, slots: [] } },
     { rotation: { ...rotation, done: [3] } },
     { rotation: { ...rotation, cursor: { table: 'note' } } },
-    { extra: 1 },
   ])
     assert.throws(() => parseStoredKeys({ ...setup, ...bad }), ContractError);
   assert.throws(() => parseStoredKeys(null), ContractError);
+});
+
+test('parseStoredKeys ignores fields it does not know, so the next field of keys.get does not break it', () => {
+  const setup = { keyId: '0573c0a7b6879764', slots: [passphrase] };
+  const rotation = {
+    newKeyId: '1111111111111111',
+    startedAt: '2026-11-30T10:00:00.000Z',
+    slots: [passphrase],
+    done: [],
+    cursor: { table: 'note', after: 'abc', later: 1 },
+    later: true,
+  };
+  const parsed = parseStoredKeys({ ...setup, later: 'x', rotation });
+  assert.equal(parsed.keyId, setup.keyId);
+  assert.deepEqual(parsed.rotation?.cursor, { table: 'note', after: 'abc' });
+  assert.equal('later' in parsed, false);
 });
