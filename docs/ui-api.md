@@ -41,7 +41,7 @@ A request whose header is below `MIN_UI_CLIENT` is refused before any board data
 
 ## Feature names
 
-An additive change to the API adds a feature name to `ui.version`'s `features` and bumps no number. A client checks for the one name it needs and disables only that part when it is missing. `UI_FEATURE_LABELS` holds the phrase a client shows for each. Today the list is `events` (the live-update stream), `handoff` (signing in a window through another browser), `machines.key-grant` (approving a key for a machine: `machines.grantKey`, `machines.rejectKey` and the `key` field of `machines.list`) and `keys.rotation` (rotating the data key: the `keys.rotation.*` procedures and the `previousKeyId`, `index` and `rotation` fields of `keys.get`).
+An additive change to the API adds a feature name to `ui.version`'s `features` and bumps no number. A client ignores output fields it does not know; a new output field is additive. A client checks for the one name it needs and disables only that part when it is missing. `UI_FEATURE_LABELS` holds the phrase a client shows for each. Today the list is `events` (the live-update stream), `handoff` (signing in a window through another browser), `machines.key-grant` (approving a key for a machine: `machines.grantKey`, `machines.rejectKey` and the `key` field of `machines.list`) and `keys.rotation` (rotating the data key: the `keys.rotation.*` procedures and the `previousKeyId`, `index` and `rotation` fields of `keys.get`).
 
 ## Live updates
 
