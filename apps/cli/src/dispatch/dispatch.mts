@@ -8,7 +8,7 @@ import { isBehind, tryUpdate } from '../self/auto-update.mts';
 import type { UpdateDeps } from '../self/auto-update.mts';
 import { BackendError, isVocabularyRefusal } from '../backend/backend.mts';
 import { updateCliHint } from '../backend/contract-check.mts';
-import { buildContext, print, skipTickWhileServerOlder } from '../cli.mts';
+import { buildContext, print, skipTickWhileBoardWaits } from '../cli.mts';
 import type { Context } from '../cli.mts';
 import type { MachineUsage, Task } from '@agent-board/shared';
 import { promptSkill } from '@agent-board/shared';
@@ -808,7 +808,7 @@ export async function dispatchMain({ dryRun }: { dryRun: boolean }): Promise<voi
     process.exit(TICK_TIMED_OUT);
   });
   try {
-    await skipTickWhileServerOlder(() =>
+    await skipTickWhileBoardWaits(() =>
       runDispatch({
         ...context,
         print,

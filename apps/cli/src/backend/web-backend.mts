@@ -52,6 +52,7 @@ export interface WebBackendOptions {
   onSharedKeyRedundant?: () => void;
   // The run this process acts for, if any: a worker once it has read its task, an agent from its environment. Asked per call.
   run?: () => RunScope | undefined;
+  now?: () => number;
 }
 
 // A run of a task: the calls for `task` that only its run makes carry `run`, so the server refuses them once a later run holds the task.
@@ -75,7 +76,12 @@ interface Connection {
   feedsIndex: string | null;
   feedRequests: string[];
   agentsVersion: number | null;
+  checkedAt: number;
 }
+
+// How long a connection is used before the board is asked for its key id again. A process that outlives a data-key rotation
+// seals under the old key for at most this long after the commit.
+const REVALIDATE_MS = 5000;
 
 // The server feature each command needs; a command not listed works on every server this CLI accepts.
 const COMMAND_FEATURES: Partial<Record<string, ServerFeature>> = {
@@ -121,33 +127,50 @@ const RUN_COMMANDS: ReadonlySet<string> = new Set([
 ]);
 
 export function createWebBackend(options: WebBackendOptions): WebBackend {
-  // Loads the config, checks the API range and the data key once, before the first real call.
+  const now = options.now ?? Date.now;
+
+  const establish = async (config: WebConfig, identity: ServerIdentity): Promise<Connection> => {
+    options.onServer?.(identity);
+    const checked = await resolveKeys(config, identity, webKeyTransport(options.fetch, options.timeoutMs));
+    if ('problem' in checked) throw keyProblemError(checked);
+    if (checked.via === 'grant' && checked.sharedKeyRedundant) options.onSharedKeyRedundant?.();
+    return {
+      config,
+      keys: checked.keys,
+      features: identity.features,
+      dirsIndex: identity.dirsIndex ?? null,
+      catalogIndex: identity.catalogIndex ?? null,
+      usageIndex: identity.usageIndex ?? null,
+      feedsIndex: identity.feedsIndex ?? null,
+      feedRequests: identity.feedRequests ?? [],
+      agentsVersion: identity.agentsVersion ?? null,
+      checkedAt: now(),
+    };
+  };
+
+  const revalidate = async (connection: Connection): Promise<Connection> => {
+    if (now() - connection.checkedAt < REVALIDATE_MS) return connection;
+    const identity = await verifyContract(connection.config, options.fetch, options.timeoutMs);
+    if (identity.keyId === connection.keys.keyId) return { ...connection, checkedAt: now() };
+    return establish(connection.config, identity);
+  };
+
+  // Loads the config, checks the API range and the data key before the first real call, and again once the board's key id changes.
   let ready: Promise<Connection> | undefined;
   const connect = (): Promise<Connection> => {
-    ready ??= (async () => {
-      const config = options.loadConfig();
-      const identity = await verifyContract(config, options.fetch, options.timeoutMs);
-      options.onServer?.(identity);
-      const checked = await resolveKeys(config, identity, webKeyTransport(options.fetch, options.timeoutMs));
-      if ('problem' in checked) throw keyProblemError(checked);
-      if (checked.via === 'grant' && checked.sharedKeyRedundant) options.onSharedKeyRedundant?.();
-      return {
-        config,
-        keys: checked.keys,
-        features: identity.features,
-        dirsIndex: identity.dirsIndex ?? null,
-        catalogIndex: identity.catalogIndex ?? null,
-        usageIndex: identity.usageIndex ?? null,
-        feedsIndex: identity.feedsIndex ?? null,
-        feedRequests: identity.feedRequests ?? [],
-        agentsVersion: identity.agentsVersion ?? null,
-      };
-    })();
-    // A failed first call (a server restarting) must not fail every later one of a long-running command.
-    ready.catch(() => {
-      ready = undefined;
+    const next =
+      ready === undefined
+        ? (async () => {
+            const config = options.loadConfig();
+            return establish(config, await verifyContract(config, options.fetch, options.timeoutMs));
+          })()
+        : ready.then(revalidate);
+    ready = next;
+    // A failed call (a server restarting, a key not granted yet) must not fail every later one of a long-running command.
+    next.catch(() => {
+      if (ready === next) ready = undefined;
     });
-    return ready;
+    return next;
   };
 
   // Connects, then refuses a command the server lacks the feature for, before anything is sent.

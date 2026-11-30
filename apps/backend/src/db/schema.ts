@@ -1,4 +1,4 @@
-import type { KeySlot } from '@agent-board/shared';
+import type { KeyRotationCursor, KeySlot } from '@agent-board/shared';
 import { sql } from 'drizzle-orm';
 import {
   bigint,
@@ -40,6 +40,17 @@ export const taskActor = pgEnum('task_actor', ['user', 'agent', 'machine']);
 export const sessionMethod = pgEnum('session_method', ['passkey', 'oidc', 'saml']);
 export const noteKind = pgEnum('note_kind', ['comment', 'question', 'answer', 'event', 'polish']);
 
+export interface StoredRotation {
+  newKeyId: string;
+  /** The slots the new passphrase and recovery key open, which the commit makes the board's. */
+  slots: KeySlot[];
+  /** The sealed blind-index seed under the new key, which the commit stores as `key_index`. */
+  index: string;
+  startedAt: string;
+  cursor: KeyRotationCursor | null;
+  done: string[];
+}
+
 /** A signed-in user; every row below belongs to one, and a request sees only its own (`app.owner`, see db/scope.ts). */
 export const appUsers = pgTable(
   'app_user',
@@ -49,12 +60,21 @@ export const appUsers = pgTable(
     /** Fingerprint of the user's data key and its wrapped copies; both stay null until encryption is set up. */
     keyId: text('key_id'),
     keySlots: jsonb('key_slots').$type<KeySlot[]>(),
+    /** The sealed seed of the blind-index key, set by the first data-key rotation; null on a board that never rotated. */
+    keyIndex: text('key_index'),
+    /** The key id before the last rotation, so that a browser holding that key can tell the key was rotated. */
+    previousKeyId: text('previous_key_id'),
+    /** Present while a data-key rotation is open: the key it moves to, the slots and index it commits, and how far the re-seal got. */
+    rotation: jsonb('rotation').$type<StoredRotation>(),
     /** The sign-in method that created the board, and the only one of OIDC and SAML that signs into it; null for a board from before sign-in. */
     source: sessionMethod('source'),
   },
   (t) => [
     check('app_user_username_not_empty', sql`${t.username} <> ''`),
     check('app_user_key_all_or_nothing', sql`(${t.keyId} is null) = (${t.keySlots} is null)`),
+    check('app_user_key_index_sealed', isEnvelope(t.keyIndex)),
+    check('app_user_previous_key_id_shape', sql`${t.previousKeyId} ~ '^[0-9a-f]{16}$'`),
+    check('app_user_rotation_needs_key', sql`${t.rotation} is null or ${t.keyId} is not null`),
     pgPolicy('tenant', {
       for: 'all',
       to: 'board_app',

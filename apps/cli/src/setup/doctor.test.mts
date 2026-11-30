@@ -501,6 +501,7 @@ test('the board has a key and this machine holds the same one, or the check fail
   const different = await runChecks(
     machine(GOOD, {
       verifyServer: async () => ({ owner: OWNER, keyId: other, api: SERVER_API, features: SERVER_HAS }),
+      keyTransport: keyTransport('none'),
     }),
   );
   const mismatch = different.find((result) => result.name === 'board key');
@@ -530,6 +531,7 @@ test('a board with no key yet says so even when env has no key either, and the h
   const other = await runChecks(
     machine(GOOD, {
       verifyServer: async () => ({ owner: OWNER, keyId: '0123456789abcdef', api: SERVER_API, features: SERVER_HAS }),
+      keyTransport: keyTransport('none'),
     }),
   );
   assert.match(

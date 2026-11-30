@@ -6,7 +6,7 @@ import { ExportFileSummary } from '../components/ExportFileSummary';
 import { ImportRunView } from '../components/ImportRunView';
 import { useImportRun } from '../components/useImportRun';
 import { useRawTRPCClient } from '../lib/trpc';
-import { type Secret } from '@agent-board/shared/ui';
+import { carryIndexEnvelope, type Secret } from '@agent-board/shared/ui';
 import { unlockKeys } from './unlocker';
 import { useSubmit } from './useSubmit';
 
@@ -42,7 +42,15 @@ export function ImportSetup({ owner, onComplete, onBack, onImporting }: Props) {
       const opened = await unlockKeys({ owner, stored, secret });
       onImporting(true);
       try {
-        await client.keys.setup.mutate(stored);
+        const index =
+          header.index === undefined
+            ? undefined
+            : await carryIndexEnvelope(
+                header.index,
+                header.owner === owner ? opened : await unlockKeys({ owner: header.owner, stored, secret }),
+                opened,
+              );
+        await client.keys.setup.mutate(index === undefined ? stored : { ...stored, index });
       } catch (err) {
         onImporting(false);
         throw err;

@@ -56,6 +56,8 @@ export interface BuildExportOptions {
   owner: string;
   /** The key slots as the board stores them, which an import asks the old passphrase or recovery key to open. */
   keySetup: KeySetup;
+  /** The sealed blind-index seed of a board that rotated, which an import has to carry; null before the first rotation. */
+  index?: string | null;
   includeTranscripts: boolean;
   prefs: Record<string, string>;
   fetchPage: FetchExportPage;
@@ -71,6 +73,7 @@ export async function buildExport(options: BuildExportOptions): Promise<Blob> {
   const {
     owner,
     keySetup,
+    index = null,
     includeTranscripts,
     prefs,
     fetchPage,
@@ -86,6 +89,7 @@ export async function buildExport(options: BuildExportOptions): Promise<Blob> {
     owner,
     keyId: keySetup.keyId,
     keySlots: keySetup.slots,
+    ...(index === null ? {} : { index }),
     transcripts: includeTranscripts,
     prefs,
   };

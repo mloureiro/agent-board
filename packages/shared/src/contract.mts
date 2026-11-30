@@ -920,6 +920,10 @@ export interface WireKeyState {
   state: MachineKeyState;
   keyId: string | null;
   grant?: string;
+  // The sealed seed of the blind-index key; only a board that rotated has one, and only a client with `key.rotation` is told.
+  index?: string;
+  // True once the board's data key was rotated; only a client with `key.rotation` is told.
+  rotated?: true;
 }
 
 // Answer of get-agents: the sealed agent definitions ("agents.shared") and the version they are sealed as.
@@ -2032,15 +2036,22 @@ export function parseWireKeyRequest(value: unknown): WireKeyRequest {
 
 export function parseWireKeyState(value: unknown): WireKeyState {
   const obj = record(value, 'keyState');
-  rejectUnknownKeys(obj, ['state', 'keyId', 'grant'], 'keyState');
+  rejectUnknownKeys(obj, ['state', 'keyId', 'grant', 'index', 'rotated'], 'keyState');
   const state = member(obj, 'state', 'keyState', MACHINE_KEY_STATES);
   const keyId = obj['keyId'];
   if (keyId !== null && !isKeyId(keyId)) throw new ContractError('keyState.keyId is not a key id');
   const grant = obj['grant'];
-  if (grant === undefined) return { state, keyId };
-  if (state !== 'granted' || typeof grant !== 'string' || !isMachineGrant(grant))
+  if (grant !== undefined && (state !== 'granted' || typeof grant !== 'string' || !isMachineGrant(grant)))
     throw new ContractError('keyState.grant must be a machine key grant, and only a granted key has one');
-  return { state, keyId, grant };
+  if (obj['rotated'] !== undefined && obj['rotated'] !== true)
+    throw new ContractError('keyState.rotated must be true when present');
+  return {
+    state,
+    keyId,
+    ...(grant === undefined ? {} : { grant }),
+    ...(obj['index'] === undefined ? {} : { index: sealedField(obj, 'index', 'keyState', 'key.index') }),
+    ...(obj['rotated'] === true ? { rotated: true as const } : {}),
+  };
 }
 
 // Answer of get-agents: the sealed document and its version, or null when the board holds none.

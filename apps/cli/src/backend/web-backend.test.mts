@@ -349,9 +349,14 @@ test('a board without a data key yet is refused, saying to set up encryption in 
 
 test('a data key that is not the board’s is refused, naming both key ids and never the key', async () => {
   const other = await deriveKeys(generateDataKey(), OWNER);
-  const { backend, seen } = board({ 'list-tasks': { body: { result: [] } } }, SERVER_API, {
-    keyId: other.keyId,
-  });
+  const { backend, seen } = board(
+    {
+      'list-tasks': { body: { result: [] } },
+      'get-key': { body: { result: { state: 'none', keyId: other.keyId } } },
+    },
+    SERVER_API,
+    { keyId: other.keyId },
+  );
   await assert.rejects(
     backend.listTasks(),
     (error: unknown) =>
@@ -362,7 +367,7 @@ test('a data key that is not the board’s is refused, naming both key ids and n
   );
   assert.deepEqual(
     seen.map((request) => request.command),
-    ['version'],
+    ['version', 'get-key'],
   );
 });
 
@@ -472,7 +477,7 @@ test('every request names this CLI, its API level and its client features: the c
   for (const { headers } of seen) {
     assert.match(headers.get('x-board-client') ?? '', /^\d+\.\d+\.\d+(-dev)?$/);
     assert.equal(headers.get('x-board-client-api'), String(API_VERSION));
-    assert.equal(headers.get(CLIENT_FEATURES_HEADER), 'schedule.after');
+    assert.equal(headers.get(CLIENT_FEATURES_HEADER), 'key.rotation,schedule.after');
   }
 });
 

@@ -44,6 +44,7 @@ export const ADDED_SERVER_FEATURES = [
   'task.title-rule-labels',
   'machine.list',
   'machine.key-grant',
+  'key.rotation',
 ] as const;
 
 export const SERVER_FEATURES = [...BASELINE_SERVER_FEATURES, ...ADDED_SERVER_FEATURES] as const;
@@ -89,6 +90,7 @@ export const SERVER_FEATURE_LABELS: Record<ServerFeature, string> = {
   'task.title-rule-labels': 'labels from title rules',
   'machine.list': 'listing the machines of a board',
   'machine.key-grant': 'a key of its own for each machine',
+  'key.rotation': 'rotating the data key',
   wait: 'waiting',
 };
 
@@ -133,7 +135,8 @@ export function clientVocabulary(table: VocabularyFeatures = VOCABULARY_FEATURES
 
 // What a client can read beyond enum values: a capability of this build whose absence the server must hide from. The CLI sends
 // these with the vocabulary features. `schedule.after`: a schedule with an `after` rule, which a CLI before it cannot parse.
-export const CLIENT_CAPABILITIES = ['schedule.after'] as const;
+// `key.rotation`: the `index` and `rotated` fields of `get-key`, which a CLI before it parses strictly and refuses.
+export const CLIENT_CAPABILITIES = ['key.rotation', 'schedule.after'] as const;
 
 /** Every feature this build announces in `X-Board-Features`: the capabilities and the vocabulary. */
 export function announcedClientFeatures(

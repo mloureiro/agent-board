@@ -9,6 +9,7 @@ const { db, admin } = useTestDb();
 
 const KEY_A = '0573c0a7b6879764';
 const KEY_B = 'ffffffffffffffff';
+const UNROTATED = { previousKeyId: null, index: null, rotation: null };
 
 let wrapped: string;
 beforeAll(async () => {
@@ -36,7 +37,7 @@ describe('keys router', () => {
   it('stores the key once and returns it, with the key id on me', async () => {
     const jascha = caller(db);
     await jascha.keys.setup({ keyId: KEY_A, slots: [passphrase(), recovery()] });
-    expect(await jascha.keys.get()).toEqual({ keyId: KEY_A, slots: [passphrase(), recovery()] });
+    expect(await jascha.keys.get()).toEqual({ keyId: KEY_A, slots: [passphrase(), recovery()], ...UNROTATED });
     expect(await jascha.me()).toEqual({ username: 'jascha', keyId: KEY_A });
   });
 
@@ -49,7 +50,7 @@ describe('keys router', () => {
     await expect(jascha.keys.setup({ keyId: KEY_A, slots: [passphrase()] })).rejects.toMatchObject({
       code: 'CONFLICT',
     });
-    expect(await jascha.keys.get()).toEqual({ keyId: KEY_A, slots: [passphrase()] });
+    expect(await jascha.keys.get()).toEqual({ keyId: KEY_A, slots: [passphrase()], ...UNROTATED });
   });
 
   it('of two concurrent setups, exactly one wins', async () => {
@@ -70,7 +71,11 @@ describe('keys router', () => {
     const jascha = caller(db);
     await jascha.keys.setup({ keyId: KEY_A, slots: [passphrase()] });
     await jascha.keys.replaceSlots({ keyId: KEY_A, slots: [{ ...passphrase(), t: 4 } as KeySlot, recovery()] });
-    expect(await jascha.keys.get()).toEqual({ keyId: KEY_A, slots: [{ ...passphrase(), t: 4 }, recovery()] });
+    expect(await jascha.keys.get()).toEqual({
+      keyId: KEY_A,
+      slots: [{ ...passphrase(), t: 4 }, recovery()],
+      ...UNROTATED,
+    });
   });
 
   it('refuses to replace slots before setup or under another key id', async () => {
@@ -84,7 +89,7 @@ describe('keys router', () => {
       code: 'CONFLICT',
       message: expect.stringContaining('does not match'),
     });
-    expect(await jascha.keys.get()).toEqual({ keyId: KEY_A, slots: [passphrase()] });
+    expect(await jascha.keys.get()).toEqual({ keyId: KEY_A, slots: [passphrase()], ...UNROTATED });
   });
 
   it('rejects malformed input with BAD_REQUEST and stores nothing', async () => {
@@ -136,7 +141,7 @@ describe('keys router', () => {
     await alice.keys.setup({ keyId: KEY_A, slots: [passphrase()] });
     expect(await bob.keys.get()).toBeNull();
     await bob.keys.setup({ keyId: KEY_B, slots: [passphrase(), recovery()] });
-    expect(await alice.keys.get()).toEqual({ keyId: KEY_A, slots: [passphrase()] });
+    expect(await alice.keys.get()).toEqual({ keyId: KEY_A, slots: [passphrase()], ...UNROTATED });
     await expect(bob.keys.replaceSlots({ keyId: KEY_A, slots: [passphrase()] })).rejects.toMatchObject({
       code: 'CONFLICT',
     });

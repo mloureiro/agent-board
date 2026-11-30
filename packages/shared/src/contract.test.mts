@@ -1429,7 +1429,16 @@ test('request-key and get-key bodies are shape-checked', async () => {
     keyId: '0123456789abcdef',
     grant,
   });
+  const index = await sealed('key.index');
+  assert.deepEqual(parseWireKeyState({ state: 'none', keyId: '0123456789abcdef', index, rotated: true }), {
+    state: 'none',
+    keyId: '0123456789abcdef',
+    index,
+    rotated: true,
+  });
   for (const bad of [
+    { state: 'none', keyId: null, index: 'plain' },
+    { state: 'none', keyId: null, rotated: false },
     { state: 'maybe', keyId: null },
     { state: 'none', keyId: 'xyz' },
     { state: 'pending', keyId: null, grant },

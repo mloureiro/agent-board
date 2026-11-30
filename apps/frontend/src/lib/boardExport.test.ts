@@ -61,6 +61,14 @@ describe('buildExport', () => {
     expect(fetchPage).toHaveBeenCalledWith('task', 'more', base.signal);
   });
 
+  it('carries the sealed index seed of a board that rotated in the header, and none before the first rotation', async () => {
+    const index = `abe1.${'A'.repeat(60)}`;
+    const rotated = await buildExport({ ...base, index, includeTranscripts: false, fetchPage: pager() });
+    expect(parseExportHeader((await lines(rotated))[0] ?? '').index).toBe(index);
+    const plain = await buildExport({ ...base, index: null, includeTranscripts: false, fetchPage: pager() });
+    expect(parseExportHeader((await lines(plain))[0] ?? '').index).toBeUndefined();
+  });
+
   it('leaves the transcript tables out and says so when transcripts are unchecked', async () => {
     const fetchPage = pager();
     const blob = await buildExport({ ...base, includeTranscripts: false, fetchPage });

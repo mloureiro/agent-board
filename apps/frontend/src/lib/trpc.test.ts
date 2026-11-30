@@ -1,3 +1,4 @@
+import { KEY_ROTATION_REFUSAL } from '@agent-board/shared';
 import { notifications } from '@mantine/notifications';
 import { QueryObserver } from '@tanstack/react-query';
 import { TRPCClientError } from '@trpc/client';
@@ -107,6 +108,55 @@ describe('a session that ends while the app is open', () => {
     expect(show).not.toHaveBeenCalled();
     await run();
     expect(show).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the failure toast for a changed key unless the call said it handles it', async () => {
+    const show = vi.spyOn(notifications, 'show').mockReturnValue('id');
+    const { queryClient } = createClients();
+    const run = (meta?: Record<string, unknown>) =>
+      queryClient
+        .getMutationCache()
+        .build(queryClient, {
+          meta,
+          mutationFn: async (): Promise<never> => {
+            throw failure('PRECONDITION_FAILED');
+          },
+        })
+        .execute(undefined)
+        .catch(() => undefined);
+    await run({ conflictHandled: true });
+    expect(show).not.toHaveBeenCalled();
+    await run();
+    expect(show).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers a write refused for a rotation in progress by asking for the key again, not with a toast', async () => {
+    const show = vi.spyOn(notifications, 'show').mockReturnValue('id');
+    const { queryClient } = createClients();
+    const keys = vi.fn(async () => null);
+    const watching = new QueryObserver(queryClient, {
+      queryKey: [['keys', 'get'], { type: 'query' }],
+      queryFn: keys,
+    }).subscribe(() => undefined);
+    await vi.waitFor(() => expect(keys).toHaveBeenCalledTimes(1));
+    await queryClient
+      .getMutationCache()
+      .build(queryClient, {
+        mutationFn: async (): Promise<never> => {
+          throw TRPCClientError.from({
+            error: {
+              message: KEY_ROTATION_REFUSAL,
+              code: -32002,
+              data: { code: 'PRECONDITION_FAILED', httpStatus: 412 },
+            },
+          });
+        },
+      })
+      .execute(undefined)
+      .catch(() => undefined);
+    await vi.waitFor(() => expect(keys).toHaveBeenCalledTimes(2));
+    expect(show).not.toHaveBeenCalled();
+    watching();
   });
 
   it('does not loop when `me` itself is refused', async () => {

@@ -154,7 +154,7 @@ describe('the user approves or refuses', () => {
     await laptop('request-key', { body: { publicKey } });
     const approved = await approval('laptop', publicKey);
     await expect(caller(db).machines.grantKey({ ...approved, keyId: 'ffffffffffffffff' })).rejects.toMatchObject({
-      code: 'CONFLICT',
+      code: 'PRECONDITION_FAILED',
     });
     await machine('desktop');
     await expect(caller(db).machines.grantKey({ ...approved, name: 'desktop' })).rejects.toMatchObject({

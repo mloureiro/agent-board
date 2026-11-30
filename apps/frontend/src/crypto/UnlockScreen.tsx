@@ -27,7 +27,7 @@ interface Props {
   kdf?: KdfParams;
 }
 
-function PassphraseForm({
+export function PassphraseForm({
   owner,
   stored,
   onUnlocked,
@@ -124,11 +124,37 @@ function RecoveryForm({
   );
 }
 
+/** The passphrase form, the recovery-key form and the switch between them, for a board whose key this browser cannot use. */
+export function UnlockBody({
+  owner,
+  stored,
+  onUnlocked,
+  kdf = PRODUCTION_KDF,
+}: {
+  owner: string;
+  stored: KeySetup;
+  onUnlocked: Props['onUnlocked'];
+  kdf?: KdfParams;
+}) {
+  const [recovering, setRecovering] = useState(false);
+  return (
+    <>
+      {recovering ? (
+        <RecoveryForm owner={owner} stored={stored} kdf={kdf} onUnlocked={onUnlocked} />
+      ) : (
+        <PassphraseForm owner={owner} stored={stored} onUnlocked={onUnlocked} />
+      )}
+      <Anchor component="button" type="button" size="sm" onClick={() => setRecovering(!recovering)}>
+        {recovering ? 'Use my passphrase' : 'Use my recovery key'}
+      </Anchor>
+    </>
+  );
+}
+
 /** The board has a key but this browser has none usable: the passphrase opens it, or the recovery key and a new passphrase. */
-export function UnlockScreen({ owner, onUnlocked, kdf = PRODUCTION_KDF }: Props) {
+export function UnlockScreen({ owner, onUnlocked, kdf }: Props) {
   const trpc = useTRPC();
   const stored = useQuery(trpc.keys.get.queryOptions());
-  const [recovering, setRecovering] = useState(false);
   return (
     <Center mih="100vh" p="md">
       <Paper withBorder p="xl" maw={480} w="100%">
@@ -140,16 +166,13 @@ export function UnlockScreen({ owner, onUnlocked, kdf = PRODUCTION_KDF }: Props)
           {stored.isLoading && <Loader size="sm" />}
           {stored.error && <Text c="red">{errorMessage(stored.error)}</Text>}
           {stored.data === null && <Text c="red">No key is set up for this account.</Text>}
-          {stored.data &&
-            (recovering ? (
-              <RecoveryForm owner={owner} stored={stored.data} kdf={kdf} onUnlocked={onUnlocked} />
-            ) : (
-              <PassphraseForm owner={owner} stored={stored.data} onUnlocked={onUnlocked} />
-            ))}
           {stored.data && (
-            <Anchor component="button" type="button" size="sm" onClick={() => setRecovering(!recovering)}>
-              {recovering ? 'Use my passphrase' : 'Use my recovery key'}
-            </Anchor>
+            <UnlockBody
+              owner={owner}
+              stored={stored.data}
+              onUnlocked={onUnlocked}
+              {...(kdf === undefined ? {} : { kdf })}
+            />
           )}
         </Stack>
       </Paper>

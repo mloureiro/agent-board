@@ -26,7 +26,15 @@ import { z } from 'zod';
 import type { DbOrTx } from '../db/client';
 import { tasks, type NoteRow, type TaskRow } from '../db/schema';
 import { ACCOUNT_TABLES, deleteAccount, exportPage, importRows, summarize } from '../services/account';
-import { getKeys, replaceSlots, setupKeys } from '../services/keys';
+import {
+  abortRotation,
+  applyRotation,
+  beginRotation,
+  commitRotation,
+  ROTATION_TABLES,
+  rotationGrant,
+} from '../services/keyRotation';
+import { getKeys, getKeyState, replaceSlots, setupKeys } from '../services/keys';
 import { getLinkRules, setLinkRules } from '../services/linkRules';
 import { getTitleRules, setTitleRules } from '../services/titleRules';
 import {
@@ -728,13 +736,41 @@ const transcriptRouter = router({
     .query(({ ctx, input }) => eventOutput(ctx.db, input.runId, input.seq)),
 });
 
+const keyRotationRouter = router({
+  /** Opens a rotation to `newKeyId`; refused while a task runs. `slots` and `index` become the board's at the commit. */
+  begin: procedure
+    .input(z.object({ keyId, newKeyId: keyId, slots: keySlots, index: sealed('key.index', 'index') }))
+    .mutation(({ ctx, input }) => beginRotation(ctx.db, input)),
+  /** Writes the re-sealed columns of existing rows of one table; `cursor` is the export cursor after this batch, null when the table is done. */
+  reseal: procedure
+    .input(
+      z.object({
+        newKeyId: keyId,
+        table: z.enum(ROTATION_TABLES),
+        rows: z.array(z.record(z.string(), z.union([z.string(), z.number()]))).max(1000),
+        cursor: z.string().min(1).max(1024).nullable(),
+      }),
+    )
+    .mutation(({ ctx, input }) => applyRotation(ctx.db, input)),
+  /** Swaps the key, slots, index and grants once every table is done. */
+  commit: procedure
+    .input(z.object({ newKeyId: keyId, grants: z.array(rotationGrant).max(1000) }))
+    .mutation(({ ctx, input }) => commitRotation(ctx.db, input)),
+  /** Closes a rotation before its first batch. */
+  abort: procedure.input(z.object({ newKeyId: keyId })).mutation(({ ctx, input }) => abortRotation(ctx.db, input)),
+});
+
 const keysRouter = router({
   /** The key id and the wrapped copies of the data key, or null before setup. The server cannot open them. */
-  get: procedure.query(({ ctx }) => getKeys(ctx.db)),
-  setup: procedure.input(z.object({ keyId, slots: keySlots })).mutation(({ ctx, input }) => setupKeys(ctx.db, input)),
+  get: procedure.query(({ ctx }) => getKeyState(ctx.db)),
+  /** `index` is the sealed blind-index seed of a board an import brings in from one that rotated. */
+  setup: procedure
+    .input(z.object({ keyId, slots: keySlots, index: sealed('key.index', 'index').optional() }))
+    .mutation(({ ctx, input }) => setupKeys(ctx.db, input)),
   replaceSlots: procedure
     .input(z.object({ keyId, slots: keySlots }))
     .mutation(({ ctx, input }) => replaceSlots(ctx.db, input)),
+  rotation: keyRotationRouter,
 });
 
 const accountRouter = router({

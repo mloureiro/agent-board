@@ -1,7 +1,9 @@
 import { Alert, Button, Center, Code, Paper, Stack, Text, TextInput, Title } from '@mantine/core';
 import { IconAlertTriangle } from '@tabler/icons-react';
 import { useState } from 'react';
+import type { KeySetup, Keys } from '@agent-board/shared';
 import { shownUserName } from '@agent-board/shared/ui';
+import { UnlockBody } from './UnlockScreen';
 
 export const FORGET_WORD = 'FORGET';
 
@@ -10,6 +12,8 @@ interface Props {
   reported: { username: string; keyId: string | null };
   /** Deletes this browser's key. Only the deliberate way out calls it. */
   onForget: () => Promise<void>;
+  /** Set when this browser holds the key the board had before its last rotation: the one way forward is to unlock. */
+  rotated?: { stored: KeySetup; onUnlocked: (keys: Keys) => Promise<void> } | undefined;
 }
 
 function whatChanged({ held, reported }: Pick<Props, 'held' | 'reported'>): string {
@@ -25,9 +29,21 @@ function whatChanged({ held, reported }: Pick<Props, 'held' | 'reported'>): stri
  * The board's record of the user's key does not match the key this browser holds. That is what a reset looks like, and also what
  * a board that cannot be trusted would say to get a second key set up, so nothing is offered but waiting and a deliberate exit.
  */
-export function KeyChangedScreen({ held, reported, onForget }: Props) {
+export function KeyChangedScreen({ held, reported, onForget, rotated }: Props) {
   const [typed, setTyped] = useState('');
   const [busy, setBusy] = useState(false);
+  if (rotated !== undefined)
+    return (
+      <Center mih="100vh" p="md">
+        <Paper withBorder p="xl" maw={480} w="100%">
+          <Stack>
+            <Title order={3}>Your board’s key was rotated</Title>
+            <Text size="sm">Unlock with the new passphrase.</Text>
+            <UnlockBody owner={held.owner} stored={rotated.stored} onUnlocked={rotated.onUnlocked} />
+          </Stack>
+        </Paper>
+      </Center>
+    );
   return (
     <Center mih="100vh" p="md">
       <Paper withBorder p="xl" maw={560} w="100%">

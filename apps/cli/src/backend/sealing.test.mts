@@ -51,7 +51,7 @@ import type {
 } from '@agent-board/shared';
 import { BackendError } from './backend.mts';
 import { sealingBackend } from './sealing.mts';
-import { KEYS, schedule, task, wireSchedule, wireTask } from '../__tests__/helpers/fakes.mts';
+import { KEYS, wireSchedule, wireTask } from '../__tests__/helpers/fakes.mts';
 
 // Plain texts that must never reach the board server.
 const TITLE = 'MARKER-title: rotate the staging credentials';
@@ -1014,15 +1014,19 @@ test('what the board would refuse for its size is refused before it is sent, nam
   );
 });
 
-test('the key is resolved on first use, once', async () => {
+test('the key is asked for on first use, and again at each use, so a new key is followed', async () => {
   let resolved = 0;
-  const board = sealingBackend(fakeWire(), async () => ((resolved += 1), KEYS));
+  let current = KEYS;
+  const wire = fakeWire();
+  const board = sealingBackend(wire, async () => ((resolved += 1), current));
   assert.equal(resolved, 0);
-  await board.listTasks();
-  await board.addTask({ title: 't', input: 'x' });
-  assert.equal(resolved, 1);
-  assert.deepEqual(task({ id: 'x' }).unreadable, []);
-  assert.deepEqual(schedule({ id: 'x' }).unreadable, []);
+  await board.addTask({ id: 'before', title: 't', input: 'x' });
+  assert.ok(resolved > 0);
+  current = await deriveKeys(generateDataKey(), KEYS.owner);
+  await board.addTask({ id: 'after', title: 't', input: 'x' });
+  assert.ok(await open(KEYS, 'title', 'task:before', wire.added[0]!.title));
+  await assert.rejects(open(KEYS, 'title', 'task:after', wire.added[1]!.title));
+  assert.ok(await open(current, 'title', 'task:after', wire.added[1]!.title));
 });
 
 test('the PRs an agent reports are sealed for its task and agent, and open on the task; another value is no PR', async () => {

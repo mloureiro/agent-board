@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { ROTATING_HEADER } from '@agent-board/shared';
 import { BackendError, callServer, isPermanentRefusal } from './backend.mts';
 import { createWebBackend } from './web-backend.mts';
 import type { Fetch } from './backend.mts';
@@ -79,4 +80,19 @@ test('a refusal is permanent when sending it again cannot help', () => {
   for (const status of [401, 403, 429, 500, 502, 503, undefined])
     assert.equal(isPermanentRefusal(new BackendError('x', status)), false);
   assert.equal(isPermanentRefusal(new Error('ECONNRESET')), false);
+});
+
+test('a 503 with the rotation header is marked as a rotation, and one without it is not', async () => {
+  const answering =
+    (headers: Record<string, string>): Fetch =>
+    async () =>
+      new Response(JSON.stringify({ error: 'board key rotation in progress' }), { status: 503, headers });
+  await assert.rejects(
+    callServer(config, 'list-tasks', {}, answering({ [ROTATING_HEADER]: '1' })),
+    (error: unknown) => error instanceof BackendError && error.contractMismatch === 'rotating' && error.status === 503,
+  );
+  await assert.rejects(
+    callServer(config, 'list-tasks', {}, answering({})),
+    (error: unknown) => error instanceof BackendError && error.contractMismatch === undefined && error.status === 503,
+  );
 });

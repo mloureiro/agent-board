@@ -1,5 +1,5 @@
 import {
-  parseKeySetup,
+  parseStoredKeys,
   type Answer,
   type Keys,
   type LinkRule,
@@ -187,7 +187,7 @@ export function createPlainBoard(transport: BoardTransport, keys: Keys | null) {
       replaceSlots: mutation('keys.replaceSlots'),
       get: async (signal?: AbortSignal) => {
         const stored = await transport.query('keys.get', undefined, signal);
-        return stored === null ? null : parseKeySetup(stored);
+        return stored === null ? null : parseStoredKeys(stored);
       },
     },
     machines: {

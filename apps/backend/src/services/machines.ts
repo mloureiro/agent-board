@@ -7,11 +7,11 @@ import {
   feedRequest,
   isMachinePublicKeyOnCurve,
 } from '@agent-board/shared';
-import type { FeedAction, MachineKeyState } from '@agent-board/shared';
+import type { FeedAction, MachineKeyState, WireKeyState } from '@agent-board/shared';
 import { and, asc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import { createHash, randomBytes } from 'node:crypto';
 import type { DbOrTx } from '../db/client';
-import { machines } from '../db/schema';
+import { appUsers, machines } from '../db/schema';
 import { AppError } from './errors';
 import { getKeys } from './keys';
 
@@ -164,20 +164,36 @@ export async function requestKey(db: DbOrTx, name: string, publicKey: string): P
   });
 }
 
-export async function getKey(
-  db: DbOrTx,
-  name: string,
-): Promise<{ state: MachineKeyState; keyId: string | null; grant?: string }> {
+/**
+ * What a machine is told about its key. `rotation` says the client understands `index` and `rotated`; one that does not is
+ * refused on a board that rotated, because it would derive the blind-index key from the new data key and compute indexes
+ * that match nothing.
+ */
+export async function getKey(db: DbOrTx, name: string, { rotation }: { rotation: boolean }): Promise<WireKeyState> {
   const [row] = await db
     .select({ keyState: machines.keyState, keyGrant: machines.keyGrant, keyGrantedKeyId: machines.keyGrantedKeyId })
     .from(machines)
     .where(eq(machines.name, name));
-  const keyId = (await getKeys(db))?.keyId ?? null;
-  if (row === undefined || row.keyState === null) return { state: 'none', keyId };
-  if (row.keyState !== 'granted') return { state: row.keyState, keyId };
+  const [user] = await db
+    .select({ keyId: appUsers.keyId, previousKeyId: appUsers.previousKeyId, index: appUsers.keyIndex })
+    .from(appUsers);
+  const keyId = user?.keyId ?? null;
+  if (!rotation && (user?.index != null || user?.previousKeyId != null))
+    throw new AppError(
+      'UNPROCESSABLE',
+      'the board’s data key was rotated, which this CLI does not know; update the CLI',
+    );
+  const rotated = rotation
+    ? {
+        ...(user?.index == null ? {} : { index: user.index }),
+        ...(user?.previousKeyId == null ? {} : { rotated: true as const }),
+      }
+    : {};
+  if (row === undefined || row.keyState === null) return { state: 'none', keyId, ...rotated };
+  if (row.keyState !== 'granted') return { state: row.keyState, keyId, ...rotated };
   if (keyId !== null && row.keyGrant !== null && row.keyGrantedKeyId === keyId)
-    return { state: 'granted', keyId, grant: row.keyGrant };
-  return { state: 'pending', keyId };
+    return { state: 'granted', keyId, grant: row.keyGrant, ...rotated };
+  return { state: 'pending', keyId, ...rotated };
 }
 
 export async function grantKey(
@@ -186,7 +202,7 @@ export async function grantKey(
 ): Promise<void> {
   const keys = await getKeys(db);
   if (keys === null || keys.keyId !== input.keyId)
-    throw new AppError('CONFLICT', 'The key id does not match this user’s key');
+    throw new AppError('PRECONDITION_FAILED', 'The board’s key changed. Unlock again, then approve.');
   const updated = await db
     .update(machines)
     .set({

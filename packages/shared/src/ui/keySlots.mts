@@ -99,10 +99,11 @@ async function createKeySetup(
     owner: string;
     passphrase: string;
     kdf?: KdfParams;
+    dataKey?: Uint8Array;
   },
 ): Promise<{ setup: KeySetup; keys: Keys; recoveryKey: string }> {
   const { owner, passphrase, kdf = PRODUCTION_KDF } = options;
-  const dataKey = generateDataKey();
+  const dataKey = options.dataKey ?? generateDataKey();
   const recovery = randomBytes(32);
   try {
     const keys = await deriveKeys(dataKey, owner);
@@ -112,7 +113,7 @@ async function createKeySetup(
     ];
     return { setup: { keyId: keys.keyId, slots }, keys, recoveryKey: await formatRecoveryKey(recovery) };
   } finally {
-    dataKey.fill(0);
+    if (options.dataKey === undefined) dataKey.fill(0);
     recovery.fill(0);
   }
 }
@@ -175,6 +176,8 @@ export interface Unlocker {
     owner: string;
     passphrase: string;
     kdf?: KdfParams;
+    /** A data key the caller made and keeps; it is not zeroed here. */
+    dataKey?: Uint8Array;
   }): Promise<{ setup: KeySetup; keys: Keys; recoveryKey: string }>;
   unlockKeys(options: { owner: string; stored: KeySetup; secret: Secret }): Promise<Keys>;
   replacePassphrase(options: {

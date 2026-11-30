@@ -1,3 +1,4 @@
+import { KEY_ROTATION_REFUSAL } from '@agent-board/shared';
 import { initTRPC, TRPCError } from '@trpc/server';
 import { ZodError } from 'zod';
 import type { Config } from '../config';
@@ -8,6 +9,7 @@ import type { AuthLog } from '../services/auth/env';
 import type { OidcClient } from '../services/auth/oidc';
 import type { Changes } from '../services/changes';
 import { AppError } from '../services/errors';
+import { rotationOpen } from '../services/keyRotation';
 
 export interface Context {
   /** The pool handle; procedures use `ctx.db`, the request's transaction. */
@@ -85,6 +87,16 @@ class Rollback<R> extends Error {
 const changesDispatch = (path: string): boolean =>
   path.startsWith('tasks.') || path.startsWith('schedules.') || path.startsWith('feeds.') || path === 'account.import';
 
+/**
+ * The mutations a data-key rotation lets through: its own procedures, signing in and out, passkeys, and deleting the board
+ * (a rotation that cannot be finished must not trap its owner). Anything else would write under the old key behind the re-seal.
+ */
+const duringRotation = (path: string): boolean =>
+  path.startsWith('keys.rotation.') ||
+  path.startsWith('auth.') ||
+  path.startsWith('passkeys.') ||
+  path === 'account.delete';
+
 /** Refuses a request nobody is signed in for, then runs the rest of the procedure in one transaction scoped to the user, exposed as `ctx.db`. */
 const scoped = t.middleware(async ({ ctx, next, path, type }) => {
   const { username } = ctx;
@@ -97,13 +109,21 @@ const scoped = t.middleware(async ({ ctx, next, path, type }) => {
       if (!ctx.config.auth.login && type === 'mutation') {
         await db.insert(appUsers).values({ username }).onConflictDoNothing();
       }
+      // Holds the user's row, so that a rotation beginning at the same time waits for this write or sees it.
+      if (
+        type === 'mutation' &&
+        !duringRotation(path) &&
+        (await rotationOpen(db, path.startsWith('keys.') ? 'update' : 'share'))
+      )
+        throw new TRPCError({ code: 'PRECONDITION_FAILED', message: KEY_ROTATION_REFUSAL });
       const result = await run(db);
       if (!result.ok) throw new Rollback(result);
       return result;
     });
     if (type === 'mutation') ctx.changes.notifyViews(username);
     if (type === 'mutation' && changesDispatch(path)) ctx.changes.notify(username);
-    if (type === 'mutation' && path === 'account.delete') ctx.changes.endStreams(username);
+    if (type === 'mutation' && (path === 'account.delete' || path === 'keys.rotation.commit'))
+      ctx.changes.endStreams(username);
     return result;
   } catch (error) {
     if (error instanceof Rollback) return error.result as Awaited<ReturnType<typeof run>>;

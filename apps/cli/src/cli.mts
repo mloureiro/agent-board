@@ -1,6 +1,6 @@
 import { GitHubError } from './dispatch/github.mts';
 import { SystemError } from './setup/system.mts';
-import { BackendError, dryRunBackend } from './backend/backend.mts';
+import { BackendError, dryRunBackend, ROTATION_SKIP_MESSAGE } from './backend/backend.mts';
 import { updateCliHint } from './backend/contract-check.mts';
 import { loadWebConfig } from './backend/web-config.mts';
 import { ConfigError, getPaths, loadConfig } from './config/config.mts';
@@ -66,16 +66,18 @@ export function warnSkippedOnce(warn: (line: string) => void = console.error): (
   };
 }
 
-// An older board server is a state to wait out during a rollout, not a failure of a tick: one line, exit 0.
-export async function skipTickWhileServerOlder(
+// An older board server and a data-key rotation are states to wait out, not failures of a tick: one line, exit 0.
+export async function skipTickWhileBoardWaits(
   tick: () => Promise<void>,
   log: (line: string) => void = print,
 ): Promise<void> {
   try {
     await tick();
   } catch (error) {
-    if (!(error instanceof BackendError) || error.contractMismatch !== 'server-older') throw error;
-    log(`skipped: ${error.message}`);
+    if (!(error instanceof BackendError)) throw error;
+    if (error.contractMismatch === 'rotating') log(`skipped: ${ROTATION_SKIP_MESSAGE}`);
+    else if (error.contractMismatch === 'server-older') log(`skipped: ${error.message}`);
+    else throw error;
   }
 }
 

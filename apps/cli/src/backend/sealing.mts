@@ -198,10 +198,9 @@ function edited(command: string, edit: PromptEdit): PromptEdit {
   return { title, input };
 }
 
-/** `Backend` over a `WireBackend`: seals on the way out, opens on the way in. `keys` may be resolved on first use. */
+/** `Backend` over a `WireBackend`: seals on the way out, opens on the way in. `keys` is asked for at each use, so a connection that moves to a new data key is followed. */
 export function sealingBackend(inner: WireBackend, keys: Keys | (() => Promise<Keys>)): Backend {
-  let resolved: Promise<Keys> | undefined;
-  const getKeys = (): Promise<Keys> => (resolved ??= typeof keys === 'function' ? keys() : Promise.resolve(keys));
+  const getKeys = (): Promise<Keys> => (typeof keys === 'function' ? keys() : Promise.resolve(keys));
   const sealer: Sealer = async (binding, plaintext) => sealerFor(await getKeys())(binding, plaintext);
 
   const noteInput = async (

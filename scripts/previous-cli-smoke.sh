@@ -13,6 +13,7 @@ binary=${1:?usage: previous-cli-smoke.sh <board binary>}
 : "${BOARD_URL:?set BOARD_URL to the address of the board}"
 : "${BOARD_ENV_FILE:?set BOARD_ENV_FILE to a file with AGENT_BOARD_TOKEN and AGENT_BOARD_DATA_KEY}"
 
+root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT INT TERM
 binary=$(readlink -f "$binary")
@@ -62,6 +63,13 @@ expect() {
 step "board --version"
 version=$(board --version) || fail "board --version exited non-zero"
 printf '%s\n' "$version"
+
+# A hand-built config without the applied-migrations marker counts as a machine from before the first migration step, so a
+# tick would run every step the binary carries instead of dispatching. The fixture is a machine that is up to date for it.
+released=$(printf '%s\n' "$version" | sed -n 's/^board \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n 1)
+[ -n "$released" ] || { printf 'FAIL: cannot read the version of the binary from: %s\n' "$version" >&2; exit 1; }
+node --input-type=module -e 'const { writeMarker } = await import(process.argv[1]); writeMarker(process.argv[2], process.argv[3]);' \
+  "$root/apps/cli/src/migrate/marker.mts" "$work/state" "$released"
 
 step "board tasks on an empty board"
 out=$(board tasks 2>&1) || fail "board tasks: $out"

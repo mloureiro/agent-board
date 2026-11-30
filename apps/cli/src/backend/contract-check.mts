@@ -2,6 +2,8 @@ import {
   API_VERSION,
   deriveKeys,
   machineKeyFingerprint,
+  open,
+  parseIndexSeed,
   MIN_SERVER,
   parseVersion,
   parseVersionAgentsVersion,
@@ -15,7 +17,7 @@ import {
   publicKeyOf,
   unwrapForMachine,
 } from '@agent-board/shared';
-import type { Keys } from '@agent-board/shared';
+import type { Keys, WireKeyState } from '@agent-board/shared';
 import { isCompiledBinary } from '../self/self.mts';
 import { asBackendError, BackendError, callServer } from './backend.mts';
 import type { Fetch } from './backend.mts';
@@ -114,7 +116,21 @@ export async function verifyContract(
 }
 
 export type DataKeyCheck =
-  { keys: Keys } | { problem: 'board-has-no-key' } | { problem: 'different-key'; mine: string; boards: string };
+  | { keys: Keys }
+  | { problem: 'board-has-no-key' }
+  | { problem: 'different-key'; mine: string; boards: string; rotated?: true };
+
+// The keys of a data key, with the blind-index key the board carries when it sent the sealed seed (a board that rotated or
+// was imported keeps the seed of its first key, which the data key no longer derives).
+async function deriveBoardKeys(dataKey: Uint8Array, owner: string, index?: string): Promise<Keys> {
+  if (index === undefined) return deriveKeys(dataKey, owner, { index: true });
+  const keys = await deriveKeys(dataKey, owner);
+  const text = await open(keys, 'key.index', 'index', index).catch(() => undefined);
+  const indexSeed = text === undefined ? undefined : parseIndexSeed(text);
+  if (indexSeed === undefined)
+    throw new BackendError('the index key the board holds does not open with this key: run "board key enrol --force"');
+  return deriveKeys(dataKey, owner, { index: true, indexSeed });
+}
 
 // Whether the data key is the board's: derives the keys for this board's owner and compares key ids.
 export async function checkDataKey(dataKey: Uint8Array, identity: ServerIdentity): Promise<DataKeyCheck> {
@@ -163,12 +179,13 @@ async function openGrant(
   identity: ServerIdentity & { keyId: string },
   transport: KeyTransport,
   options: ResolveOptions,
+  asked: (answer: WireKeyState) => WireKeyState,
 ): Promise<GrantCheck> {
   const { publicKey, fingerprint } = await fingerprintOf(machineKey);
-  let answer = await transport.state(config);
+  let answer = asked(await transport.state(config));
   if (answer.state === 'none' && options.requestWhenNone !== false) {
     await transport.request(config, publicKey);
-    answer = await transport.state(config);
+    answer = asked(await transport.state(config));
   }
   if (answer.state !== 'granted' || answer.grant === undefined)
     return {
@@ -192,7 +209,7 @@ async function openGrant(
   } catch {
     return { problem: 'grant-unreadable', fingerprint };
   }
-  const keys = await deriveKeys(dataKey, identity.owner, { index: true });
+  const keys = await deriveBoardKeys(dataKey, identity.owner, answer.index);
   const sharedKeyRedundant =
     config.dataKey !== undefined && (await deriveKeys(config.dataKey, identity.owner)).keyId === identity.keyId;
   return { keys, via: 'grant', sharedKeyRedundant };
@@ -206,15 +223,24 @@ export async function resolveKeys(
 ): Promise<KeyCheck> {
   if (identity.keyId === null) return { problem: 'board-has-no-key' };
   const { machineKey, dataKey } = config;
+  let boardState: WireKeyState | undefined;
+  const asked = (answer: WireKeyState): WireKeyState => (boardState = answer);
   const grant =
     machineKey !== undefined && identity.features.has('machine.key-grant')
-      ? await openGrant(config, machineKey, { ...identity, keyId: identity.keyId }, transport, options)
+      ? await openGrant(config, machineKey, { ...identity, keyId: identity.keyId }, transport, options, asked)
       : undefined;
   if (grant !== undefined && 'keys' in grant) return grant;
   if (dataKey !== undefined) {
     const checked = await checkDataKey(dataKey, identity);
-    if (!('keys' in checked)) return checked;
-    return { keys: checked.keys, via: 'data-key', ...(grant === undefined ? {} : { skipped: grant }) };
+    if ('keys' in checked)
+      return { keys: checked.keys, via: 'data-key', ...(grant === undefined ? {} : { skipped: grant }) };
+    const rotated =
+      checked.problem === 'different-key' &&
+      identity.features.has('key.rotation') &&
+      (boardState ?? asked(await transport.state(config))).rotated === true;
+    if (rotated && grant !== undefined && 'problem' in grant && grant.problem === 'key-waiting') return grant;
+    if (rotated) return { ...checked, rotated: true };
+    return checked;
   }
   return grant ?? { problem: 'no-key-grants' };
 }
@@ -224,6 +250,7 @@ export function keyProblemMessage(problem: KeyProblem): string {
     case 'board-has-no-key':
       return 'the board has no data key yet: set up encryption in the browser first';
     case 'different-key':
+      if (problem.rotated === true) return 'the board\'s key was rotated; enrol this machine with "board key enrol"';
       return `this machine holds a different data key (id ${problem.mine}) than the board's (id ${problem.boards}): copy the current key from the board's Settings page into AGENT_BOARD_DATA_KEY, or enrol this machine with "board key enrol"`;
     case 'key-waiting':
       if (problem.state === 'rejected')

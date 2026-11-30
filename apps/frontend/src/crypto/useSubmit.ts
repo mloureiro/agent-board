@@ -5,7 +5,7 @@ import { KeyError } from '@agent-board/shared/ui';
  * A KeyError keeps its own message: errorMessage's `instanceof Error` misses it where the Error global is another realm's,
  * as under jsdom.
  */
-const messageOf = (error: unknown): string => (error instanceof KeyError ? error.message : errorMessage(error));
+export const messageOf = (error: unknown): string => (error instanceof KeyError ? error.message : errorMessage(error));
 
 /**
  * A form submit that shows it is busy and keeps the failure's message for the form to show. A second submit while one runs,

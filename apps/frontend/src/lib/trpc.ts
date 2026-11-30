@@ -5,6 +5,7 @@ import { createTRPCClient, httpBatchLink, TRPCClientError } from '@trpc/client';
 import { useMemo } from 'react';
 import { useKeys } from '../crypto/KeyContext';
 import { isConflict } from './conflict';
+import { isKeyChanged, isKeyRotationRefusal } from './keyErrors';
 import { createPlainTRPC, type PlainTRPC } from './plainTrpc';
 import { uiGuardLink } from './uiGuard';
 import { useRawTRPC, useRawTRPCClient } from './rawTrpc';
@@ -46,6 +47,11 @@ const isMeQuery = (queryKey: QueryKey): boolean => {
   return Array.isArray(path) && path[0] === 'me';
 };
 
+const isKeysQuery = (queryKey: QueryKey): boolean => {
+  const path = queryKey[0];
+  return Array.isArray(path) && path[0] === 'keys';
+};
+
 export function createClients() {
   // A session that ends while the app is open: whatever call finds out asks `me` again, which sends the app to the sign-in
   // page. `me` itself is left out, or its own refusal would ask again forever.
@@ -72,7 +78,9 @@ export function createClients() {
       onSuccess: () => void queryClient.invalidateQueries(),
       onError: (err, _variables, _context, mutation) => {
         if (isUnauthorized(err)) sessionEnded(err);
-        else if (mutation.meta?.conflictHandled && isConflict(err)) return;
+        else if (isKeyRotationRefusal(err))
+          void queryClient.invalidateQueries({ predicate: (query) => isKeysQuery(query.queryKey) });
+        else if (mutation.meta?.conflictHandled && (isConflict(err) || isKeyChanged(err))) return;
         else notifications.show({ color: 'red', title: 'Failed', message: errorMessage(err) });
       },
     }),

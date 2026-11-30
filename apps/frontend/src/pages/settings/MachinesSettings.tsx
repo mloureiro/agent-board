@@ -1,6 +1,7 @@
 import {
   ActionIcon,
   Alert,
+  Anchor,
   Badge,
   Button,
   Code,
@@ -20,12 +21,14 @@ import { notifications } from '@mantine/notifications';
 import { IconCheck, IconCopy, IconKey } from '@tabler/icons-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { KeyError, type Machine } from '@agent-board/shared/ui';
 import { exportDataKey } from '../../crypto/unlocker';
 import { useKeys } from '../../crypto/KeyContext';
 import { PassphraseModal } from '../../crypto/PassphraseModal';
 import { CLIENT_COLOR, clientText } from '../../lib/clientStatus';
 import { isConflict } from '../../lib/conflict';
+import { isKeyChanged } from '../../lib/keyErrors';
 import { sealMachineKeyGrant } from '../../lib/machineKeyGrant';
 import { MachineUsageLines } from '../../components/MachineUsageLines';
 import { QueryStatus } from '../../components/QueryStatus';
@@ -34,6 +37,8 @@ import { useTRPC } from '../../lib/trpc';
 import { useNow } from '../../lib/useNow';
 import { asHeld } from './asHeld';
 import { MachineFingerprint, MachineKeyBadge } from './MachineKey';
+
+const KEY_CHANGED_MESSAGE = 'The board’s key changed. Unlock again, then approve.';
 
 interface Enrolment {
   name: string;
@@ -66,6 +71,9 @@ function Machines() {
   const revoke = useMutation(trpc.machines.revoke.mutationOptions());
   const keys = useKeys();
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const storedKeys = useQuery(trpc.keys.get.queryOptions());
+  const legacyKeyOffered = storedKeys.data != null && storedKeys.data.index == null;
   const [name, setName] = useState('');
   const [issued, setIssued] = useState<Enrolment | null>(null);
   const [legacyFor, setLegacyFor] = useState<string | null>(null);
@@ -95,6 +103,10 @@ function Machines() {
       });
       await grantKey.mutateAsync({ name: approving.name, publicKey: approving.publicKey, ...sealed });
     } catch (error) {
+      if (isKeyChanged(error)) {
+        void queryClient.invalidateQueries({ queryKey: trpc.keys.get.queryOptions().queryKey });
+        throw new KeyError(KEY_CHANGED_MESSAGE);
+      }
       if (!isConflict(error)) throw error;
       notifications.show({ color: 'yellow', message: 'The request changed. Check the new fingerprint.' });
       void machines.refetch();
@@ -277,7 +289,7 @@ function Machines() {
                             New token
                           </Button>
                         )}
-                        {!m.revokedAt && m.shown !== INVALID_VALUE && (
+                        {legacyKeyOffered && !m.revokedAt && m.shown !== INVALID_VALUE && (
                           <Button size="xs" variant="subtle" onClick={() => setLegacyFor(m.name)}>
                             Legacy data key
                           </Button>
@@ -292,7 +304,24 @@ function Machines() {
                                 title:
                                   m.shown === INVALID_VALUE ? 'Revoke this machine’s token?' : `Revoke ${m.shown}?`,
                                 children: (
-                                  <Text size="sm">Its dispatcher stops working until it gets a new token.</Text>
+                                  <Stack gap="xs">
+                                    <Text size="sm">Its dispatcher stops working until it gets a new token.</Text>
+                                    <Text size="sm">
+                                      If this machine may have been compromised, rotate the data key afterwards in{' '}
+                                      <Anchor
+                                        component="button"
+                                        type="button"
+                                        size="sm"
+                                        onClick={() => {
+                                          modals.closeAll();
+                                          navigate('/settings/encryption');
+                                        }}
+                                      >
+                                        Settings › Encryption
+                                      </Anchor>
+                                      .
+                                    </Text>
+                                  </Stack>
                                 ),
                                 labels: { confirm: 'Revoke', cancel: 'Cancel' },
                                 confirmProps: { color: 'red' },

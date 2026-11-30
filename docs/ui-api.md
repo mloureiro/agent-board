@@ -30,7 +30,7 @@ A client declares its version in the `x-board-ui-api` request header, a positive
 A client calls `ui.version` first. It is public, so it answers without a session:
 
 ```json
-{ "api": 1, "minClient": 1, "features": ["events", "handoff", "machines.key-grant"] }
+{ "api": 1, "minClient": 1, "features": ["events", "handoff", "machines.key-grant", "keys.rotation"] }
 ```
 
 The client stops when `api` is below its own `MIN_UI_SERVER`.
@@ -41,7 +41,7 @@ A request whose header is below `MIN_UI_CLIENT` is refused before any board data
 
 ## Feature names
 
-An additive change to the API adds a feature name to `ui.version`'s `features` and bumps no number. A client checks for the one name it needs and disables only that part when it is missing. `UI_FEATURE_LABELS` holds the phrase a client shows for each. Today the list is `events` (the live-update stream), `handoff` (signing in a window through another browser) and `machines.key-grant` (approving a key for a machine: `machines.grantKey`, `machines.rejectKey` and the `key` field of `machines.list`).
+An additive change to the API adds a feature name to `ui.version`'s `features` and bumps no number. A client ignores output fields it does not know; a new output field is additive. A client checks for the one name it needs and disables only that part when it is missing. `UI_FEATURE_LABELS` holds the phrase a client shows for each. Today the list is `events` (the live-update stream), `handoff` (signing in a window through another browser), `machines.key-grant` (approving a key for a machine: `machines.grantKey`, `machines.rejectKey` and the `key` field of `machines.list`) and `keys.rotation` (rotating the data key: the `keys.rotation.*` procedures and the `previousKeyId`, `index` and `rotation` fields of `keys.get`).
 
 ## Live updates
 
@@ -100,6 +100,10 @@ Every procedure of the router, with its kind. A test fails when the router and t
 
 - `keys.get` (query)
 - `keys.replaceSlots` (mutation)
+- `keys.rotation.abort` (mutation)
+- `keys.rotation.begin` (mutation)
+- `keys.rotation.commit` (mutation)
+- `keys.rotation.reseal` (mutation)
 - `keys.setup` (mutation)
 
 ### `links`
@@ -295,7 +299,7 @@ Types named below are exported by `@agent-board/shared/ui` and defined in `wire.
 - `state` is `pending` (waiting for the user), `granted` or `rejected`.
 - `publicKey` is the `abq1.` value the machine sent. The server cannot vouch for it, so a client computes the fingerprint itself (`machineKeyFingerprint`) and shows that, never a value from the server.
 - `record` is the sealed record of the public key the user approved (`machine.key`, plaintext `{"publicKey"}`), or `null` before any approval. A client that re-wraps the data key for a machine uses the key inside this record, never the clear `publicKey`.
-- `machines.grantKey` stores `grant` (an `abg1.` value from `wrapForMachine`) and `record` for the request that still holds `publicKey`, and only when `keyId` is the board's key id. It is CONFLICT when the request changed meanwhile, was refused, or was cleared by a revocation. Approving again replaces the grant and the record.
+- `machines.grantKey` stores `grant` (an `abg1.` value from `wrapForMachine`) and `record` for the request that still holds `publicKey`, and only when `keyId` is the board's key id, else `PRECONDITION_FAILED` (see Data-key rotation). It is CONFLICT when the request changed meanwhile, was refused, or was cleared by a revocation. Approving again replaces the grant and the record.
 - `machines.rejectKey` refuses a pending request for `publicKey`. Refusing a request that is already refused changes nothing; any other state is CONFLICT.
 - Revoking a machine or issuing it a new token deletes its request, grant and record.
 
@@ -311,11 +315,23 @@ Types named below are exported by `@agent-board/shared/ui` and defined in `wire.
 
 ### `keys`
 
-| Procedure           | Input                                                                                      | Output                                                                                                                          |
-| ------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
-| `keys.get`          | none                                                                                       | `{ keyId, slots }` or null before setup; a slot is passphrase (`kdf`, `m`, `t`, `p`, `salt`, `wrapped`) or recovery (`wrapped`) |
-| `keys.setup`        | `{ keyId, slots }`: 16 lower-case hex characters, one to four slots with a passphrase slot | none                                                                                                                            |
-| `keys.replaceSlots` | `{ keyId, slots }`                                                                         | none                                                                                                                            |
+| Procedure           | Input                                                                                                                                     | Output                                                                                                                                                                                               |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `keys.get`          | none                                                                                                                                      | `{ keyId, slots, previousKeyId, index, rotation }` or null before setup; a slot is passphrase (`kdf`, `m`, `t`, `p`, `salt`, `wrapped`) or recovery (`wrapped`); the rest is under Data-key rotation |
+| `keys.setup`        | `{ keyId, slots, index? }`: 16 lower-case hex characters, one to four slots with a passphrase slot; `index` is a sealed `key.index` value | none                                                                                                                                                                                                 |
+| `keys.replaceSlots` | `{ keyId, slots }`                                                                                                                        | none                                                                                                                                                                                                 |
+
+**Data-key rotation** (`keys.rotation`). A browser rotates the board's data key: it makes a new key, re-seals every sealed column under it, and the server swaps the key, slots and machine grants in one transaction. The cryptography is the browser's; the server keeps the state and checks that every value written is an envelope of its field. The reference flow is `@agent-board/shared/ui` (`keyRotation`).
+
+- **What `keys.get` adds.** `previousKeyId` is the key id before the last rotation, `null` on a board that never rotated: a browser that holds exactly that key knows the key was rotated and unlocks with the new passphrase instead of offering a new setup. `index` is the sealed seed of the blind-index key (`key.index`, plaintext the base64url of 32 bytes), `null` before the first rotation; a browser opens it with the keys it unlocked and derives its blind-index key from it (`deriveKeys` with `indexSeed`), the way a machine does. `rotation` is `null`, or `{ newKeyId, startedAt, slots, done, cursor }` while one is open: `slots` are the passphrase and recovery slots of the new key, `done` the tables fully re-sealed, and `cursor` is `{ table, after }`, the export cursor to resume the table being re-sealed from, or `null` between tables. The sealed index of the open rotation is not shown. A server without `keys.rotation` sends none of the three, and a reader treats them as `null`.
+- **`keys.rotation.begin`** takes `{ keyId, newKeyId, slots, index }`. `keyId` must be the board's key id and `newKeyId` another one, 16 lower-case hex characters. `slots` are the new passphrase and recovery slots, wrapped under the new data key; `index` is the seed sealed under the new keys. It stores them as an open rotation and changes nothing else. CONFLICT when encryption is not set up, when a rotation is already open, when `keyId` is not the board's, and when a task is `running`; that last message names up to ten task ids (`Tasks are still running: a, b. Wait for them to finish, then rotate.`). BAD_REQUEST when `newKeyId` equals `keyId`.
+- **`keys.rotation.reseal`** takes `{ newKeyId, table, rows, cursor }`: up to 1000 rows of `task`, `schedule`, `note`, `task_pr`, `machine`, `shared_agents`, `link_rules`, `title_rules` or `transcript_event` (`transcript_run` holds no sealed column). A row is its primary key (`id`; `name` for a machine; `version` for the three documents; `runId` and `seq` for an event) and the sealed columns to replace, under the property names of an export row, each an envelope of its field and a column of that table. It updates by primary key and never inserts. The answer is `{ updated, skipped }`: a row that no longer exists, or that names no sealed column, is skipped. The whole batch is BAD_REQUEST, and nothing is written, when any row has plain text, an unknown column or a bad key. Blind-index columns cannot be sent, so they are never touched. `cursor` is the export cursor of the page after this batch, stored with it; `null` says the table is done and adds it to `done`. A batch for a table already done is written and changes no state, and the same batch twice writes the same values. CONFLICT without an open rotation or for another `newKeyId`. A note by the server has a plain body and no sealed column: leave it out. A machine's `keyRecord` is a sealed column here.
+- **`keys.rotation.commit`** takes `{ newKeyId, grants: [{ name, publicKey, grant }] }`, at most 1000 grants, each a `grant` from `wrapForMachine` for the new key and the machine's approved public key. It needs every table in `done` (CONFLICT naming the ones missing). In one transaction it sets the board's key id, slots and index to the open rotation's, keeps the old key id as `previousKeyId`, and clears the rotation. A machine that is `granted` and has a grant here for its current public key gets that grant; one that has none, or whose public key changed, goes back to `pending`. Any other machine that still held a grant for the old key loses it. A grant for a machine that is not granted is ignored. It then ends the machine streams of the user.
+- **`keys.rotation.abort`** takes `{ newKeyId }` and closes the rotation, only while no batch was written: CONFLICT once `done` or `cursor` is set, because rows are then under the new key and the rotation can only be finished.
+- **While a rotation is open** every mutation except `keys.rotation.*`, `auth.*`, `passkeys.*` and `account.delete` is refused with `PRECONDITION_FAILED` and the message `board key rotation in progress` (`KEY_ROTATION_REFUSAL`), and queries stay open: `account.export` is how a browser reads what it re-seals. A UI tells this refusal from the too-old one by its message, since `data.upgrade` is absent. Machines are refused too, see the [machine API](machine-api.md#after-a-rotation). The board's slots cannot change meanwhile, so `keys.replaceSlots` is refused as well.
+- **`machines.grantKey`** answers `PRECONDITION_FAILED` and `The board’s key changed. Unlock again, then approve.` when `keyId` is not the board's key id, which a rotation can cause; a request that changed, or a machine that never asked, is still CONFLICT. A UI shows the first as a changed key and the second as a changed request.
+- **`keys.setup`** takes the optional `index`: a board an import brings in from one that rotated stores the seed with the slots.
+- The feature is `keys.rotation` in `ui.version`.
 
 ### `account`
 
