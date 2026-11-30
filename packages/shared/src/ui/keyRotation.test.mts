@@ -44,6 +44,7 @@ import { testArgon2id } from './argon2idForTests.mts';
 import {
   beginRotation,
   carryIndexEnvelope,
+  isRotationLockHeld,
   resumeRotation,
   ROTATION_ROW_KEYS,
   ROTATION_TABLES,
@@ -656,5 +657,45 @@ describe('the index envelope of an export', () => {
     const { index: _dropped, ...without } = header;
     assert.equal(parseExportHeader(exportHeaderLine(without)).index, undefined);
     assert.throws(() => parseExportHeader(exportHeaderLine({ ...header, index: 'plain' })), /index/);
+  });
+});
+
+describe('isRotationLockHeld', () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const stub = (navigator: unknown): void =>
+    void Object.defineProperty(globalThis, 'navigator', { value: navigator, configurable: true, writable: true });
+  const restore = (): void =>
+    void (original === undefined
+      ? Reflect.deleteProperty(globalThis, 'navigator')
+      : Object.defineProperty(globalThis, 'navigator', original));
+
+  it('is true while a lock of the rotation is held, and false for other locks or none', async () => {
+    try {
+      stub({ locks: { query: async () => ({ held: [{ name: 'other' }, { name: 'agent-board-key-rotation' }] }) } });
+      assert.equal(await isRotationLockHeld(), true);
+      stub({ locks: { query: async () => ({ held: [{ name: 'other' }] }) } });
+      assert.equal(await isRotationLockHeld(), false);
+      stub({ locks: { query: async () => ({ held: [] }) } });
+      assert.equal(await isRotationLockHeld(), false);
+    } finally {
+      restore();
+    }
+  });
+
+  it('is false without the Web Locks API or when the query fails', async () => {
+    try {
+      stub({});
+      assert.equal(await isRotationLockHeld(), false);
+      stub({
+        locks: {
+          query: async () => {
+            throw new Error('denied');
+          },
+        },
+      });
+      assert.equal(await isRotationLockHeld(), false);
+    } finally {
+      restore();
+    }
   });
 });

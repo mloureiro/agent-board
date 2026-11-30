@@ -189,7 +189,7 @@ describe('KeyGate', () => {
       board.current = open();
       renderGate({ username: 'jascha', keyId: keys.keyId });
       expect(await screen.findByText('Your board’s key is being rotated')).toBeInTheDocument();
-      expect(screen.getByText('Enter your new passphrase to continue.')).toBeInTheDocument();
+      expect(await screen.findByText('Enter your new passphrase to continue.')).toBeInTheDocument();
       expect(screen.queryByLabelText('Old passphrase')).not.toBeInTheDocument();
       expect(screen.queryByText('unlocked as jascha')).not.toBeInTheDocument();
     });
@@ -242,7 +242,7 @@ describe('KeyGate', () => {
       renderGate({ username: 'jascha', keyId: keys.keyId }, createMemoryKeyStore());
       expect(await screen.findByText('Your board’s key is being rotated')).toBeInTheDocument();
       expect(
-        screen.getByText('Unlock with your old passphrase first, then continue with the new one.'),
+        await screen.findByText('Unlock with your old passphrase first, then continue with the new one.'),
       ).toBeInTheDocument();
       expect(screen.getByLabelText('Old passphrase')).toBeInTheDocument();
       expect(screen.queryByText('Unlock the board')).not.toBeInTheDocument();
@@ -260,6 +260,21 @@ describe('KeyGate', () => {
       expect(await screen.findByText('unlocked as jascha')).toBeInTheDocument();
       expect(await store.load()).toMatchObject({ keyId: rotatedTo.setup.keyId });
     });
+
+    it('lets a browser that holds the key before the rotation unlock with the new recovery key', async () => {
+      board.current = { ...rotatedTo.setup, previousKeyId: keys.keyId, index: null, rotation: null };
+      const store = renderGate({ username: 'jascha', keyId: rotatedTo.setup.keyId });
+      await userEvent.click(await screen.findByRole('button', { name: 'Use my recovery key' }));
+      await userEvent.type(screen.getByLabelText('Recovery key'), rotatedTo.recoveryKey);
+      await userEvent.type(screen.getByLabelText('New passphrase', { selector: 'input' }), 'another long passphrase');
+      await userEvent.type(
+        screen.getByLabelText('New passphrase again', { selector: 'input' }),
+        'another long passphrase',
+      );
+      await userEvent.click(screen.getByRole('button', { name: 'Unlock with the recovery key' }));
+      expect(await screen.findByText('unlocked as jascha', undefined, { timeout: 30_000 })).toBeInTheDocument();
+      expect(await store.load()).toMatchObject({ keyId: rotatedTo.setup.keyId });
+    }, 40_000);
 
     it('keeps the plain warning when the held key is not the one before the rotation', async () => {
       board.current = { ...rotatedTo.setup, previousKeyId: '0123456789abcdef', index: null, rotation: null };

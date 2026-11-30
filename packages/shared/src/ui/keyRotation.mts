@@ -197,16 +197,30 @@ const LOCK_NAME = 'agent-board-key-rotation';
 
 interface LockManagerLike {
   request<T>(name: string, options: { ifAvailable: true }, callback: (lock: object | null) => Promise<T>): Promise<T>;
+  query(): Promise<{ held?: { name?: string }[] }>;
 }
+
+const lockManager = (): LockManagerLike | undefined =>
+  (globalThis as { navigator?: { locks?: LockManagerLike } }).navigator?.locks;
 
 /** One rotation per origin at a time, through the Web Locks API; a UI without it runs unguarded. */
 export const browserRotationLock: RotationLock = async (run) => {
-  const locks = (globalThis as { navigator?: { locks?: LockManagerLike } }).navigator?.locks;
+  const locks = lockManager();
   if (locks === undefined) return { held: true, value: await run() };
   return locks.request(LOCK_NAME, { ifAvailable: true }, async (lock) =>
     lock === null ? { held: false } : { held: true, value: await run() },
   );
 };
+
+/** Whether a tab of this origin is running a rotation. False when the Web Locks API is missing or its query fails. */
+export async function isRotationLockHeld(): Promise<boolean> {
+  try {
+    const state = await lockManager()?.query();
+    return state?.held?.some(({ name }) => name === LOCK_NAME) === true;
+  } catch {
+    return false;
+  }
+}
 
 export interface RunOptions {
   /** Aborting stops after the batch in flight; the rotation stays open and can be run again. */

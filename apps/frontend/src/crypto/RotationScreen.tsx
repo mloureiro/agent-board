@@ -4,6 +4,7 @@ import { IconAlertTriangle, IconKey } from '@tabler/icons-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
+  isRotationLockHeld,
   KeyError,
   resumeRotation,
   ROTATION_TABLES,
@@ -266,10 +267,7 @@ function NewRecoveryKey({
       }}
     >
       <Stack>
-        <Text size="sm">
-          Make a new recovery key: the one shown when the rotation started is the only other copy. Enter your new
-          passphrase to create it.
-        </Text>
+        <Text size="sm">No recovery key was shown for this rotation. Enter your new passphrase to make one.</Text>
         <PasswordInput
           label="New passphrase"
           value={passphrase}
@@ -338,13 +336,12 @@ function Working({ owner, stored, oldKeys, adopted, onFinished }: Omit<Props, 'f
   const controller = useRef<AbortController | null>(null);
   const started = useRef<RotationSession | null>(null);
 
+  const queryClient = useQueryClient();
   const start = useCallback(
-    async (target: RotationSession, quiet = false) => {
+    async (target: RotationSession) => {
       const abort = new AbortController();
-      if (!quiet) {
-        controller.current = abort;
-        setRun({ kind: 'running' });
-      }
+      controller.current = abort;
+      setRun({ kind: 'running' });
       try {
         const outcome = await runRotation(deps, target, {
           signal: abort.signal,
@@ -378,24 +375,39 @@ function Working({ owner, stored, oldKeys, adopted, onFinished }: Omit<Props, 'f
     void start(session);
   }, [session, start]);
 
+  const lockWatch = session === null && isOpen(stored);
+  const lockHeld = useQuery({
+    queryKey: ['key-rotation-lock'],
+    queryFn: isRotationLockHeld,
+    refetchInterval: FOLLOW_POLL_MS,
+    gcTime: 0,
+    enabled: lockWatch,
+  });
   const following = useQuery({
     ...trpc.keys.get.queryOptions(),
     refetchInterval: FOLLOW_POLL_MS,
-    enabled: run.kind === 'busy',
+    enabled: run.kind === 'busy' || (lockWatch && lockHeld.data === true),
   });
   useEffect(() => {
-    if (run.kind !== 'busy' || session === null) return;
-    const timer = setInterval(() => void start(session, true), FOLLOW_POLL_MS);
+    if (run.kind !== 'busy') return;
+    const timer = setInterval(() => {
+      void (async () => {
+        if (await isRotationLockHeld()) return;
+        const latest = await queryClient.fetchQuery({ ...trpc.keys.get.queryOptions(), staleTime: 0 });
+        if (latest?.rotation != null) setRun({ kind: 'paused' });
+      })().catch(() => undefined);
+    }, FOLLOW_POLL_MS);
     return () => clearInterval(timer);
-  }, [run.kind, session, start]);
+  }, [run.kind, queryClient, trpc]);
 
   if (session === null) {
-    if (!isOpen(stored))
+    if (!isOpen(stored) || lockHeld.data === undefined)
       return (
         <Frame title="Your board’s key is being rotated">
           <Text size="sm">Loading…</Text>
         </Frame>
       );
+    if (lockHeld.data) return <FollowView rotation={following.data?.rotation ?? stored.rotation} />;
     return <ContinueView deps={deps} stored={stored} oldKeys={oldKeys} onSession={setResumed} />;
   }
   if (run.kind === 'busy') return <FollowView rotation={following.data?.rotation ?? stored?.rotation ?? null} />;

@@ -8,7 +8,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RotationScreen, type RotationFinished } from './RotationScreen';
 import { createKeySetup } from './unlocker';
 
-const driver = vi.hoisted(() => ({ run: vi.fn(), resume: vi.fn() }));
+const driver = vi.hoisted(() => ({ run: vi.fn(), resume: vi.fn(), lockHeld: vi.fn(async () => false) }));
 const replaceSlots = vi.hoisted(() => vi.fn(async (_: unknown) => null));
 const board = vi.hoisted(() => ({ current: null as unknown }));
 
@@ -16,6 +16,7 @@ vi.mock('@agent-board/shared/ui', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@agent-board/shared/ui')>()),
   runRotation: driver.run,
   resumeRotation: driver.resume,
+  isRotationLockHeld: driver.lockHeld,
 }));
 
 vi.mock('../lib/trpc', () => ({
@@ -71,6 +72,8 @@ beforeAll(async () => {
 beforeEach(() => {
   driver.run.mockReset();
   driver.resume.mockReset();
+  driver.lockHeld.mockReset();
+  driver.lockHeld.mockResolvedValue(false);
   replaceSlots.mockClear();
   board.current = { ...rotated.setup, previousKeyId: oldKeys.keyId, index: null, rotation: null };
 });
@@ -157,8 +160,8 @@ describe('RotationScreen', () => {
     driver.resume.mockResolvedValue(session);
     driver.run.mockResolvedValue({ status: 'paused', unreadable: 0 });
     renderScreen();
+    expect(await screen.findByText('Enter your new passphrase to continue.')).toBeInTheDocument();
     expect(screen.getByText('Your board’s key is being rotated')).toBeInTheDocument();
-    expect(screen.getByText('Enter your new passphrase to continue.')).toBeInTheDocument();
     await userEvent.type(screen.getByLabelText('New passphrase'), PASSPHRASE);
     await userEvent.click(screen.getByRole('button', { name: 'Continue' }));
     await waitFor(() => expect(driver.run).toHaveBeenCalledTimes(1));
@@ -173,7 +176,7 @@ describe('RotationScreen', () => {
   it('shows a wrong new passphrase and does not run', async () => {
     driver.resume.mockRejectedValue(new Error('Wrong passphrase or recovery key.'));
     renderScreen();
-    await userEvent.type(screen.getByLabelText('New passphrase'), 'not it');
+    await userEvent.type(await screen.findByLabelText('New passphrase'), 'not it');
     await userEvent.click(screen.getByRole('button', { name: 'Continue' }));
     expect(await screen.findByText('Wrong passphrase or recovery key.')).toBeInTheDocument();
     expect(driver.run).not.toHaveBeenCalled();
@@ -186,7 +189,7 @@ describe('RotationScreen', () => {
     driver.run.mockResolvedValue({ status: 'paused', unreadable: 0 });
     renderScreen({ oldKeys: null, stored: held });
     expect(
-      screen.getByText('Unlock with your old passphrase first, then continue with the new one.'),
+      await screen.findByText('Unlock with your old passphrase first, then continue with the new one.'),
     ).toBeInTheDocument();
     await userEvent.type(screen.getByLabelText('Old passphrase'), 'the old passphrase');
     await userEvent.type(screen.getByLabelText('New passphrase'), PASSPHRASE);
@@ -197,11 +200,45 @@ describe('RotationScreen', () => {
 
   it('only follows the progress when another tab holds the rotation', async () => {
     driver.run.mockResolvedValue({ status: 'busy' });
+    driver.lockHeld.mockResolvedValue(true);
     renderScreen({ adopted: session });
     expect(await screen.findByText('It is running in another tab.')).toBeInTheDocument();
     expect(screen.getByText('1 of 9 tables done. Machines resume when this ends.')).toBeInTheDocument();
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
   });
+
+  it('shows the follower and no passphrase field in a tab with no session while another tab holds the rotation', async () => {
+    driver.lockHeld.mockResolvedValue(true);
+    renderScreen();
+    expect(await screen.findByText('It is running in another tab.')).toBeInTheDocument();
+    expect(screen.queryByLabelText('New passphrase')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  it('offers the passphrase form to a following tab once the other tab has paused, and starts nothing by itself', async () => {
+    driver.lockHeld.mockResolvedValue(true);
+    renderScreen();
+    expect(await screen.findByText('It is running in another tab.')).toBeInTheDocument();
+    driver.lockHeld.mockResolvedValue(false);
+    expect(await screen.findByLabelText('New passphrase', undefined, { timeout: 5_000 })).toBeInTheDocument();
+    expect(driver.run).not.toHaveBeenCalled();
+  }, 10_000);
+
+  it('does not take the rotation over when the other tab pauses, and runs only when Resume is pressed', async () => {
+    driver.run.mockResolvedValueOnce({ status: 'busy' });
+    driver.run.mockResolvedValueOnce(doneOutcome(null));
+    driver.lockHeld.mockResolvedValue(true);
+    const { onFinished } = renderScreen({ adopted: session });
+    expect(await screen.findByText('It is running in another tab.')).toBeInTheDocument();
+    board.current = stored;
+    driver.lockHeld.mockResolvedValue(false);
+    const resume = await screen.findByRole('button', { name: 'Resume' }, { timeout: 5_000 });
+    expect(driver.run).toHaveBeenCalledTimes(1);
+    expect(onFinished).not.toHaveBeenCalled();
+    await userEvent.click(resume);
+    await waitFor(() => expect(onFinished).toHaveBeenCalled());
+    expect(driver.run).toHaveBeenCalledTimes(2);
+  }, 10_000);
 
   it('shows what stopped it and carries on from the stored cursor on Retry', async () => {
     driver.run.mockRejectedValueOnce(new Error('The board did not answer'));
@@ -243,7 +280,9 @@ describe('RotationScreen', () => {
     it('offers a new recovery key to a tab that resumed the rotation, since it never saw the first', async () => {
       renderScreen({ finished: finished(null) });
       expect(screen.queryByTestId('recovery-key')).not.toBeInTheDocument();
-      expect(screen.getByText(/Make a new recovery key: the one shown when the rotation started/)).toBeInTheDocument();
+      expect(
+        screen.getByText('No recovery key was shown for this rotation. Enter your new passphrase to make one.'),
+      ).toBeInTheDocument();
       await userEvent.type(screen.getByLabelText('New passphrase'), PASSPHRASE);
       await userEvent.click(screen.getByRole('button', { name: 'Create recovery key' }));
       const key = await screen.findByTestId('recovery-key', undefined, { timeout: 20_000 });

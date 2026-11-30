@@ -3,7 +3,7 @@ import { IconAlertTriangle } from '@tabler/icons-react';
 import { useState } from 'react';
 import type { KeySetup, Keys } from '@agent-board/shared';
 import { shownUserName } from '@agent-board/shared/ui';
-import { PassphraseForm } from './UnlockScreen';
+import { UnlockBody } from './UnlockScreen';
 
 export const FORGET_WORD = 'FORGET';
 
@@ -39,7 +39,7 @@ export function KeyChangedScreen({ held, reported, onForget, rotated }: Props) {
           <Stack>
             <Title order={3}>Your board’s key was rotated</Title>
             <Text size="sm">Unlock with the new passphrase.</Text>
-            <PassphraseForm owner={held.owner} stored={rotated.stored} onUnlocked={rotated.onUnlocked} />
+            <UnlockBody owner={held.owner} stored={rotated.stored} onUnlocked={rotated.onUnlocked} />
           </Stack>
         </Paper>
       </Center>
