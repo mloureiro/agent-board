@@ -8,6 +8,7 @@ import {
   indexSeedOf,
   indexSeedText,
   machineKeyFingerprint,
+  open,
   seal,
   wrapForMachine,
 } from '@agent-board/shared';
@@ -16,6 +17,7 @@ import { DATA_KEY, KEYS, OWNER, SERVER_API, SERVER_HAS, VERSION_ANSWER } from '.
 import { keyProblemMessage, resolveKeys } from './contract-check.mts';
 import type { KeyConfig, ServerIdentity } from './contract-check.mts';
 import type { KeyTransport } from './machine-key.mts';
+import { createSealedBackend } from './sealing.mts';
 import { createWebBackend } from './web-backend.mts';
 
 const MACHINE = await generateMachineKey();
@@ -259,4 +261,88 @@ test('a shared key that is the board key is never asked about the key state', as
   const checked = await resolveKeys({ ...config, machineKey: undefined, dataKey: DATA_KEY }, identity(), transport);
   assert.ok('keys' in checked && checked.via === 'data-key');
   assert.deepEqual(calls, []);
+});
+
+// A board a backend connects to, then rotates: `version` and `get-key` answer for the key the board holds at the time.
+async function rotatingBoard() {
+  const rotated = await rotatedBoard();
+  let rotatedNow = false;
+  let granted = true;
+  let now = 0;
+  const seen: string[] = [];
+  const watches: string[] = [];
+  const fetcher = async (url: string, init: { body?: unknown }): Promise<Response> => {
+    const command = url.slice(url.lastIndexOf('/') + 1);
+    seen.push(command);
+    if (command === 'set-watches')
+      watches.push(String((JSON.parse(String(init.body)) as { body: { watches: string } }).body.watches));
+    const result =
+      command === 'version'
+        ? { ...VERSION_ANSWER, keyId: rotatedNow ? rotated.keys.keyId : KEYS.keyId, features: [...ROTATED_FEATURES] }
+        : command === 'get-key'
+          ? rotatedNow
+            ? rotated.answer(granted ? 'granted' : 'pending')
+            : answer('granted', GRANT)
+          : null;
+    return new Response(JSON.stringify({ result }));
+  };
+  const backend = createSealedBackend({ loadConfig: () => config, fetch: fetcher, now: () => now });
+  const watch = {
+    id: '0123456789abcdef',
+    name: 'ci',
+    kind: 'ci' as const,
+    label: 'CI #17',
+    status: 'running',
+    deadline: '2027-01-01T10:00:00.000Z',
+    lastAttemptAt: '2027-01-01T09:00:00.000Z',
+  };
+  return {
+    rotated,
+    seen,
+    watches,
+    backend,
+    watch,
+    rotate: (options: { grant: boolean }) => {
+      rotatedNow = true;
+      granted = options.grant;
+    },
+    advance: (ms: number) => {
+      now += ms;
+    },
+  };
+}
+
+test('a backend connected before a rotation seals its next call under the new key', async () => {
+  const board = await rotatingBoard();
+  await board.backend.setWatches('t1', [board.watch], 0);
+  assert.ok(await open(KEYS, 'watches', 'task:t1:agent', board.watches[0]!));
+
+  board.rotate({ grant: true });
+  board.advance(1000);
+  await board.backend.setWatches('t1', [board.watch], 0);
+  assert.deepEqual(board.seen, ['version', 'get-key', 'set-watches', 'set-watches'], 'a young connection asks nothing');
+
+  board.advance(5000);
+  await board.backend.setWatches('t1', [board.watch], 0);
+  assert.deepEqual(board.seen.slice(4), ['version', 'get-key', 'set-watches']);
+  const sealed = board.watches[2]!;
+  await assert.rejects(open(KEYS, 'watches', 'task:t1:agent', sealed));
+  assert.ok(await open(board.rotated.keys, 'watches', 'task:t1:agent', sealed));
+});
+
+test('a connection whose board key did not change asks only the version, and keeps its keys', async () => {
+  const board = await rotatingBoard();
+  await board.backend.setWatches('t1', [board.watch], 0);
+  board.advance(60_000);
+  await board.backend.setWatches('t1', [board.watch], 0);
+  assert.deepEqual(board.seen, ['version', 'get-key', 'set-watches', 'version', 'set-watches']);
+});
+
+test('a machine the rotated board has not granted yet sends nothing instead of sealing under the old key', async () => {
+  const board = await rotatingBoard();
+  await board.backend.setWatches('t1', [board.watch], 0);
+  board.rotate({ grant: false });
+  board.advance(10_000);
+  await assert.rejects(board.backend.setWatches('t1', [board.watch], 0), /waiting for its key/);
+  assert.equal(board.watches.length, 1);
 });

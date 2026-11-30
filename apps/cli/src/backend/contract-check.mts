@@ -232,14 +232,15 @@ export async function resolveKeys(
   if (grant !== undefined && 'keys' in grant) return grant;
   if (dataKey !== undefined) {
     const checked = await checkDataKey(dataKey, identity);
-    if (!('keys' in checked)) {
-      if (checked.problem !== 'different-key' || !identity.features.has('key.rotation')) return checked;
-      if (boardState === undefined) asked(await transport.state(config));
-      if (boardState?.rotated !== true) return checked;
-      if (grant !== undefined && 'problem' in grant && grant.problem === 'key-waiting') return grant;
-      return { ...checked, rotated: true };
-    }
-    return { keys: checked.keys, via: 'data-key', ...(grant === undefined ? {} : { skipped: grant }) };
+    if ('keys' in checked)
+      return { keys: checked.keys, via: 'data-key', ...(grant === undefined ? {} : { skipped: grant }) };
+    const rotated =
+      checked.problem === 'different-key' &&
+      identity.features.has('key.rotation') &&
+      (boardState ?? asked(await transport.state(config))).rotated === true;
+    if (rotated && grant !== undefined && 'problem' in grant && grant.problem === 'key-waiting') return grant;
+    if (rotated) return { ...checked, rotated: true };
+    return checked;
   }
   return grant ?? { problem: 'no-key-grants' };
 }
