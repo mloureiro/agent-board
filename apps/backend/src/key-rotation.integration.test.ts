@@ -12,7 +12,7 @@ import {
   type Keys,
   type KeySlot,
 } from '@agent-board/shared';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   appUsers,
@@ -28,7 +28,7 @@ import {
   transcriptRuns,
 } from './db/schema';
 import { buildServer } from './server';
-import { ROTATION_TABLES, type RotationTable } from './services/keyRotation';
+import { beginRotation, ROTATION_TABLES, type RotationTable } from './services/keyRotation';
 import { Changes } from './services/changes';
 import type { MachineAnswer } from './test/client';
 import { asOwner, caller, SEALED, testConfig, useTestDb } from './test/helpers';
@@ -587,5 +587,68 @@ describe('setting up a board an import brings in', () => {
     await caller(db, 'carol').keys.setup({ keyId: NEW, slots: newSlots, index });
     expect((await caller(db, 'carol').keys.get())?.index).toBe(index);
     await expect(caller(db, 'dave').keys.setup({ keyId: NEW, slots: newSlots, index: 'plain' })).rejects.toThrow();
+  });
+});
+
+describe('a write racing the beginning of a rotation', () => {
+  const gate = () => {
+    let open: () => void = () => undefined;
+    const opened = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    return { opened, open };
+  };
+
+  async function waitForBlocked(count: number) {
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      const { rows } = await admin.execute<{ n: number }>(
+        sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`,
+      );
+      if ((rows[0]?.n ?? 0) >= count) return;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error(`fewer than ${count} statements are waiting for a lock`);
+  }
+
+  it('makes begin wait for a write that already passed the guard, so the write lands before the re-seal starts', async () => {
+    await jascha().machines.issue({ name: 'blocker' });
+    const release = gate();
+    const locked = gate();
+    const holder = asOwner(db, OWNER, async (tx) => {
+      await tx.select().from(machines).where(eq(machines.name, 'blocker')).for('update');
+      locked.open();
+      await release.opened;
+    });
+    await locked.opened;
+    const finished: string[] = [];
+    const write = jascha()
+      .machines.issue({ name: 'blocker' })
+      .then(() => finished.push('write'));
+    await waitForBlocked(1);
+    const starting = begin().then(() => finished.push('begin'));
+    await waitForBlocked(2);
+    expect(finished).toEqual([]);
+    release.open();
+    await Promise.all([holder, write, starting]);
+    expect(finished).toEqual(['write', 'begin']);
+    expect((await storedUser()).rotation).not.toBeNull();
+  });
+
+  it('refuses a write that starts while begin holds the row, once begin commits, and stores nothing', async () => {
+    const release = gate();
+    const began = gate();
+    const beginning = asOwner(db, OWNER, async (tx) => {
+      await beginRotation(tx, { keyId: keys.keyId, newKeyId: NEW, slots: newSlots, index });
+      began.open();
+      await release.opened;
+    });
+    await began.opened;
+    const late = jascha().machines.issue({ name: 'late' });
+    const outcome = expect(late).rejects.toMatchObject({ code: 'PRECONDITION_FAILED', message: KEY_ROTATION_REFUSAL });
+    await waitForBlocked(1);
+    release.open();
+    await beginning;
+    await outcome;
+    expect(await admin.select().from(machines)).toHaveLength(0);
   });
 });
