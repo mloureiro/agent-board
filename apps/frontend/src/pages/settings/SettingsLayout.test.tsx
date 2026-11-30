@@ -244,6 +244,29 @@ describe('a machine whose token carries a name the browser no longer accepts', (
   });
 });
 
+describe('after the board rotated its key', () => {
+  it('no longer offers the legacy data key', async () => {
+    stored.current = { ...setup, previousKeyId: null, index: held.keyId, rotation: null };
+    renderPage();
+    expect(await screen.findByRole('button', { name: 'New token' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Legacy data key' })).not.toBeInTheDocument();
+  });
+});
+
+describe('revoking a machine', () => {
+  it('suggests rotating the data key and links to it', async () => {
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: 'Revoke' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(
+      within(dialog).getByText(/If this machine may have been compromised, rotate the data key afterwards in/),
+    ).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Settings › Encryption' }));
+    expect(await screen.findByText('Rotate data key', { selector: 'h5' })).toBeInTheDocument();
+    expect(revoke).not.toHaveBeenCalled();
+  });
+});
+
 describe('a machines list that does not load', () => {
   it('shows the error, not an empty table', async () => {
     machines.failure = new Error('board is locked');
@@ -427,6 +450,21 @@ describe('a machine asking for its own key', () => {
     renderPage();
     await askFor('Approve', 'Approve', PASSPHRASE);
     await waitFor(() => expect(show).toHaveBeenCalledWith(expect.objectContaining({ color: 'red', title: 'Failed' })));
+  });
+
+  it('shows the key change as its own message in the dialog, which stays open, and no failure toast', async () => {
+    const show = vi.spyOn(notifications, 'show').mockReturnValue('id');
+    grantKey.mockRejectedValue(
+      new TRPCClientError('The board’s key changed. Unlock again, then approve.', {
+        result: { error: { data: { code: 'PRECONDITION_FAILED' } } },
+      } as never),
+    );
+    machines.current = [request(machine.publicKey)];
+    renderPage();
+    await askFor('Approve', 'Approve', PASSPHRASE);
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText('The board’s key changed. Unlock again, then approve.')).toBeInTheDocument();
+    expect(show).not.toHaveBeenCalled();
   });
 
   it('rejects the request it shows', async () => {

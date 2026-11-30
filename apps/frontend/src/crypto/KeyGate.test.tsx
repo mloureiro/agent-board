@@ -3,19 +3,30 @@ import { ModalsProvider, modals } from '@mantine/modals';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { KeyGate } from './KeyGate';
 import { createKeySetup } from './unlocker';
 import { createMemoryDraftStorage, draftKeys, type MemoryDraftStorage } from '../test/draftStorage';
 import { createMemoryKeyStore } from '../test/memoryKeyStore';
 import { useKeys, useLock } from './KeyContext';
+import { useRotationHandoff } from './RotationContext';
 import type { Keys } from '@agent-board/shared';
 
+const board = vi.hoisted(() => ({ current: null as unknown }));
+const run = vi.hoisted(() => vi.fn());
+
+vi.mock('@agent-board/shared/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@agent-board/shared/ui')>()),
+  runRotation: run,
+}));
+
 vi.mock('../lib/trpc', () => ({
+  POLL_MS: 60_000,
+  useRawTRPCClient: () => ({}),
   useTRPC: () => ({
     me: { queryKey: () => ['me'] },
     keys: {
-      get: { queryOptions: () => ({ queryKey: ['keys'], queryFn: async () => null }) },
+      get: { queryOptions: () => ({ queryKey: ['keys'], queryFn: async () => board.current }) },
       setup: { mutationOptions: () => ({ mutationFn: async () => null }) },
       replaceSlots: { mutationOptions: () => ({ mutationFn: async () => null }) },
     },
@@ -23,18 +34,24 @@ vi.mock('../lib/trpc', () => ({
   errorMessage: String,
 }));
 
+const PASSPHRASE = 'correct horse battery staple';
+
 function Probe() {
   return <p>unlocked as {useKeys()?.owner}</p>;
 }
 
 let keys: Keys;
+let before: Awaited<ReturnType<typeof createKeySetup>>;
+let rotatedTo: Awaited<ReturnType<typeof createKeySetup>>;
 
 beforeAll(async () => {
-  ({ keys } = await createKeySetup({
-    owner: 'jascha',
-    passphrase: 'correct horse battery staple',
-    kdf: { m: 8192, t: 1, p: 1 },
-  }));
+  before = await createKeySetup({ owner: 'jascha', passphrase: PASSPHRASE, kdf: { m: 8192, t: 1, p: 1 } });
+  keys = before.keys;
+  rotatedTo = await createKeySetup({ owner: 'jascha', passphrase: PASSPHRASE, kdf: { m: 8192, t: 1, p: 1 } });
+});
+
+beforeEach(() => {
+  board.current = null;
 });
 
 function LockButton() {
@@ -152,6 +169,104 @@ describe('KeyGate', () => {
     expect(queryClient.getQueryData(tasksKey)).toBeUndefined();
     expect(queryClient.getQueryData(meKey)).toBeDefined();
     expect(queryClient.getMutationCache().getAll()).toHaveLength(0);
+  });
+
+  describe('a key rotation', () => {
+    const open = () => ({
+      ...before.setup,
+      previousKeyId: null,
+      index: null,
+      rotation: {
+        newKeyId: rotatedTo.setup.keyId,
+        startedAt: '2026-11-30T10:00:00.000Z',
+        slots: rotatedTo.setup.slots,
+        done: [],
+        cursor: null,
+      },
+    });
+
+    it('replaces the app for a browser that holds the key, which is asked for the new passphrase', async () => {
+      board.current = open();
+      renderGate({ username: 'jascha', keyId: keys.keyId });
+      expect(await screen.findByText('Your board’s key is being rotated')).toBeInTheDocument();
+      expect(screen.getByText('Enter your new passphrase to continue.')).toBeInTheDocument();
+      expect(screen.queryByLabelText('Old passphrase')).not.toBeInTheDocument();
+      expect(screen.queryByText('unlocked as jascha')).not.toBeInTheDocument();
+    });
+
+    it('takes over from the page that began it, runs it, and ends on the new recovery key', async () => {
+      board.current = { ...before.setup, previousKeyId: null, index: null, rotation: null };
+      run.mockImplementation(async () => ({
+        status: 'done',
+        keys: rotatedTo.keys,
+        recoveryKey: rotatedTo.recoveryKey,
+        unreadable: 0,
+        granted: [],
+        withoutGrant: [],
+      }));
+      function Begin() {
+        const handoff = useRotationHandoff();
+        return (
+          <button
+            onClick={() => {
+              board.current = open();
+              handoff?.adopt({
+                oldKeys: keys,
+                newKeys: rotatedTo.keys,
+                newDataKey: new Uint8Array(32),
+                recoveryKey: rotatedTo.recoveryKey,
+              });
+            }}
+          >
+            begin
+          </button>
+        );
+      }
+      render(
+        <MantineProvider>
+          <QueryClientProvider client={new QueryClient()}>
+            <KeyGate me={{ username: 'jascha', keyId: keys.keyId }} store={createMemoryKeyStore(keys)}>
+              <Begin />
+            </KeyGate>
+          </QueryClientProvider>
+        </MantineProvider>,
+      );
+      await userEvent.click(await screen.findByRole('button', { name: 'begin' }));
+      expect(await screen.findByTestId('recovery-key')).toHaveTextContent(rotatedTo.recoveryKey);
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole('button', { name: 'begin' })).not.toBeInTheDocument();
+    });
+
+    it('asks a browser without the key for the old passphrase first', async () => {
+      board.current = open();
+      renderGate({ username: 'jascha', keyId: keys.keyId }, createMemoryKeyStore());
+      expect(await screen.findByText('Your board’s key is being rotated')).toBeInTheDocument();
+      expect(
+        screen.getByText('Unlock with your old passphrase first, then continue with the new one.'),
+      ).toBeInTheDocument();
+      expect(screen.getByLabelText('Old passphrase')).toBeInTheDocument();
+      expect(screen.queryByText('Unlock the board')).not.toBeInTheDocument();
+    });
+
+    it('offers only the unlock to a browser that holds the key before the rotation', async () => {
+      board.current = { ...rotatedTo.setup, previousKeyId: keys.keyId, index: null, rotation: null };
+      const store = renderGate({ username: 'jascha', keyId: rotatedTo.setup.keyId });
+      expect(await screen.findByText('Your board’s key was rotated')).toBeInTheDocument();
+      expect(screen.getByText('Unlock with the new passphrase.')).toBeInTheDocument();
+      expect(screen.queryByText('Set up encryption')).not.toBeInTheDocument();
+      expect(screen.queryByLabelText(/type FORGET/)).not.toBeInTheDocument();
+      await userEvent.type(screen.getByLabelText('Passphrase'), PASSPHRASE);
+      await userEvent.click(screen.getByRole('button', { name: 'Unlock' }));
+      expect(await screen.findByText('unlocked as jascha')).toBeInTheDocument();
+      expect(await store.load()).toMatchObject({ keyId: rotatedTo.setup.keyId });
+    });
+
+    it('keeps the plain warning when the held key is not the one before the rotation', async () => {
+      board.current = { ...rotatedTo.setup, previousKeyId: '0123456789abcdef', index: null, rotation: null };
+      renderGate({ username: 'jascha', keyId: rotatedTo.setup.keyId });
+      expect(await screen.findByText('The board’s record of your key changed')).toBeInTheDocument();
+      expect(screen.queryByText('Your board’s key was rotated')).not.toBeInTheDocument();
+    });
   });
 
   describe('unsent drafts', () => {

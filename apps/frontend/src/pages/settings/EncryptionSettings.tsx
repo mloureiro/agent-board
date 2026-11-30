@@ -9,6 +9,7 @@ import { NewPassphraseFields, useNewPassphrase } from '../../crypto/NewPassphras
 import { useSubmit } from '../../crypto/useSubmit';
 import { useTRPC } from '../../lib/trpc';
 import { asHeld } from './asHeld';
+import { RotateDataKey } from './RotateDataKey';
 
 export function EncryptionSettings() {
   const trpc = useTRPC();
@@ -34,44 +35,47 @@ export function EncryptionSettings() {
   }, ready);
 
   return (
-    <Paper withBorder p="md">
-      <Stack>
-        <div>
-          <Title order={5}>Encryption</Title>
-          <Text size="sm" c="dimmed">
-            Your board is encrypted with a key only you hold
-            {keys ? (
-              <>
-                {' '}
-                (key id <Code>{keys.keyId}</Code>)
-              </>
-            ) : null}
-            . {PASSPHRASE_ADVICE}
-          </Text>
-        </div>
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            void submit();
-          }}
-        >
-          <Stack maw={360}>
-            <PasswordInput
-              label="Current passphrase"
-              value={current}
-              onChange={(event) => setCurrent(event.currentTarget.value)}
-              error={error}
-              autoComplete="current-password"
-            />
-            <NewPassphraseFields state={next} />
-            <Group>
-              <Button type="submit" disabled={!ready} loading={busy}>
-                Change passphrase
-              </Button>
-            </Group>
-          </Stack>
-        </form>
-      </Stack>
-    </Paper>
+    <Stack>
+      <Paper withBorder p="md">
+        <Stack>
+          <div>
+            <Title order={5}>Encryption</Title>
+            <Text size="sm" c="dimmed">
+              Your board is encrypted with a key only you hold
+              {keys ? (
+                <>
+                  {' '}
+                  (key id <Code>{keys.keyId}</Code>)
+                </>
+              ) : null}
+              . {PASSPHRASE_ADVICE}
+            </Text>
+          </div>
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void submit();
+            }}
+          >
+            <Stack maw={360}>
+              <PasswordInput
+                label="Current passphrase"
+                value={current}
+                onChange={(event) => setCurrent(event.currentTarget.value)}
+                error={error}
+                autoComplete="current-password"
+              />
+              <NewPassphraseFields state={next} />
+              <Group>
+                <Button type="submit" disabled={!ready} loading={busy}>
+                  Change passphrase
+                </Button>
+              </Group>
+            </Stack>
+          </form>
+        </Stack>
+      </Paper>
+      <RotateDataKey />
+    </Stack>
   );
 }

@@ -376,6 +376,16 @@ From then on `board self-update` takes releases from the fork. `board --version`
 
 `board --version` ends with where the CLI updates from: `updates from mloureiro/agent-board` for a release binary, `updates with git pull` for a checkout. The CLI alone changes. A script that matches the whole line needs the new ending; one that matches `(api <n>` still works.
 
+### Rotating the data key (CLI 0.43.0)
+
+Additive: no `MIN_CLIENT` change, and the server needs the feature `key.rotation`. Deploy the server first. The CLI is what lets a machine work on a board that has rotated its data key, so run `board self-update` on every machine before you rotate (see [Rotating the data key](encryption.md#rotating-the-data-key)).
+
+- **A machine waits a rotation out.** While the board rotates, the machine API refuses every command but the key commands. A dispatch tick logs `skipped: key rotation in progress` and exits 0, and the listener keeps reconnecting without a line each time. Nothing needs doing on the machine, and its work resumes when the rotation ends.
+- **A machine with its own key carries on by itself.** The next process asks the board for its grant, which now wraps the new key, and opens it. It also takes the sealed index the board sends, so the blind indexes it computes are the same as before the rotation. After updating the CLI, restart the listener as for every release (see [Restarting the listener](#restarting-the-listener)).
+- **A machine on CLI 0.42.0 is refused on a rotated board.** If it has its own key, `get-key` answers `the board’s data key was rotated, which this CLI does not know; update the CLI`. If it holds the shared data key, it stops with `this machine holds a different data key … than the board's`, as it would after any key change. Run `board self-update` and, for a machine on the shared key, `board key enrol` and approve it in **Settings › Machines**.
+- **A machine on the shared data key is cut off** whatever its version: the raw key no longer opens anything. With CLI 0.43.0 the message is `the board's key was rotated; enrol this machine with "board key enrol"`, unless the machine already asked for its own key and waits for approval, and then it says to approve the fingerprint. Enrol such machines before you rotate: **Settings › Encryption** lists them. **Legacy data key** is no longer offered once a board has rotated.
+- **The packaged local server** gives its worker the shared data key through "Connect worker…". Move it to enrolment before its users rotate.
+
 ### A key for each machine (CLI 0.42.0)
 
 Additive: no `MIN_CLIENT` change, and the server needs the feature `machine.key-grant`. Deploy the server first. A CLI of 0.42.0 on a server without it keeps a machine that holds the shared data key working on that key, and refuses a machine that has only its own key with an error that tells you to update the board server. An older CLI keeps working on the shared data key against the new server.
@@ -388,7 +398,7 @@ Additive: no `MIN_CLIENT` change, and the server needs the feature `machine.key-
 - **`board doctor` gains** a `machine key` line and a `shared data key` warning on a machine that still holds the shared key.
 - **Restart the listener** on each machine (see [Restarting the listener](#restarting-the-listener)).
 
-This release does not rotate the data key: a machine you revoke has lost its token and its grant, but a copy of the data key it read before stays valid.
+This release does not rotate the data key: a machine you revoke has lost its token and its grant, but a copy of the data key it read before stays valid. Rotation is in CLI 0.43.0, above.
 
 ### Rollback holds, hold clearing and backup pruning (CLI 0.41.0)
 

@@ -1,37 +1,15 @@
 import type { KeySetup, Keys } from '@agent-board/shared';
-import {
-  Alert,
-  Anchor,
-  Button,
-  Center,
-  Checkbox,
-  Code,
-  CopyButton,
-  Group,
-  Paper,
-  Stack,
-  Text,
-  TextInput,
-  Title,
-} from '@mantine/core';
-import { IconAlertTriangle, IconCheck, IconCopy, IconLock } from '@tabler/icons-react';
+import { Alert, Anchor, Button, Center, Checkbox, Group, Paper, Stack, Text, Title } from '@mantine/core';
+import { IconAlertTriangle, IconLock } from '@tabler/icons-react';
 import { useMutation } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useTRPC } from '../lib/trpc';
-import {
-  PASSPHRASE_ADVICE,
-  PRODUCTION_KDF,
-  recoveryGroups,
-  sameRecoveryText,
-  type KdfParams,
-} from '@agent-board/shared/ui';
+import { PASSPHRASE_ADVICE, PRODUCTION_KDF, type KdfParams } from '@agent-board/shared/ui';
 import { createKeySetup } from './unlocker';
+import { RecoveryKeyPanel } from './RecoveryKeyPanel';
 import { ImportSetup } from './ImportSetup';
 import { NewPassphraseFields, useNewPassphrase } from './NewPassphraseFields';
 import { useSubmit } from './useSubmit';
-
-// Which groups of the recovery key the person types back (1-based), to show they have a copy they can read.
-const CONFIRM_GROUPS = [3, 11] as const;
 
 interface Ready {
   setup: KeySetup;
@@ -100,67 +78,13 @@ function PassphraseStep({ owner, kdf, onReady }: { owner: string; kdf: KdfParams
 function RecoveryStep({ ready, onComplete }: { ready: Ready; onComplete: (keys: Keys) => Promise<void> }) {
   const trpc = useTRPC();
   const setup = useMutation(trpc.keys.setup.mutationOptions());
-  const groups = recoveryGroups(ready.recoveryKey);
-  const [typed, setTyped] = useState<string[]>(CONFIRM_GROUPS.map(() => ''));
-  const [saved, setSaved] = useState(false);
-  const confirmed = CONFIRM_GROUPS.every((group, index) =>
-    sameRecoveryText(typed[index] ?? '', groups[group - 1] ?? ''),
-  );
-  const finish = () =>
-    setup.mutate(ready.setup, {
-      onSuccess: () => onComplete(ready.keys),
-    });
   return (
-    <Stack>
-      <Alert color="orange" icon={<IconAlertTriangle size={18} />} title="Your recovery key, shown once">
-        <Text size="sm">
-          If you forget your passphrase, this is the only way back in. Write it down or save it in a password manager
-          now: it is not stored anywhere and cannot be shown again.{' '}
-          <b>If you lose both the passphrase and the recovery key, your board cannot be read by anyone, ever.</b> There
-          is no reset.
-        </Text>
-      </Alert>
-      <Group gap="xs" wrap="nowrap" align="flex-start">
-        <Code block data-testid="recovery-key" style={{ flex: 1, fontSize: 16, lineHeight: 1.8, userSelect: 'all' }}>
-          {ready.recoveryKey}
-        </Code>
-        <CopyButton value={ready.recoveryKey}>
-          {({ copied, copy }) => (
-            <Button
-              variant="default"
-              onClick={copy}
-              leftSection={copied ? <IconCheck size={16} /> : <IconCopy size={16} />}
-            >
-              {copied ? 'Copied' : 'Copy'}
-            </Button>
-          )}
-        </CopyButton>
-      </Group>
-      <Text size="sm">
-        To check you have it, type groups {CONFIRM_GROUPS.join(' and ')} from your copy (groups are separated by
-        dashes).
-      </Text>
-      <Group grow>
-        {CONFIRM_GROUPS.map((group, index) => (
-          <TextInput
-            key={group}
-            label={`Group ${group}`}
-            value={typed[index]}
-            onChange={(event) => setTyped(typed.map((value, i) => (i === index ? event.currentTarget.value : value)))}
-            autoComplete="off"
-            styles={{ input: { fontFamily: 'var(--mantine-font-family-monospace)' } }}
-          />
-        ))}
-      </Group>
-      <Checkbox
-        checked={saved}
-        onChange={(event) => setSaved(event.currentTarget.checked)}
-        label="I have stored the recovery key somewhere safe."
-      />
-      <Button onClick={finish} disabled={!confirmed || !saved} loading={setup.isPending}>
-        Finish setup
-      </Button>
-    </Stack>
+    <RecoveryKeyPanel
+      recoveryKey={ready.recoveryKey}
+      actionLabel="Finish setup"
+      loading={setup.isPending}
+      onConfirm={() => setup.mutate(ready.setup, { onSuccess: () => onComplete(ready.keys) })}
+    />
   );
 }
 

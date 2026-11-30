@@ -27,7 +27,7 @@ interface Props {
   kdf?: KdfParams;
 }
 
-function PassphraseForm({
+export function PassphraseForm({
   owner,
   stored,
   onUnlocked,
