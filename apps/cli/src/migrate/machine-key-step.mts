@@ -22,7 +22,7 @@ function printLinkedEnvSteps(context: StepContext, envPath: string): void {
   );
   context.print(`  cp -L ${env} ${copy} && chmod 600 ${copy} && mv ${copy} ${env}`);
   context.print('  board key enrol');
-  context.print(`  mv ${env} ${real} && ln -s ${real} ${env}`);
+  context.print(`  test ! -L ${env} && mv ${env} ${real} && ln -s ${real} ${env}`);
 }
 
 export async function runMachineKeyStep(

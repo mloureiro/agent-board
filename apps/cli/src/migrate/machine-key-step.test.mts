@@ -96,10 +96,40 @@ test('a symlinked env stays a symlink, the board is not asked, and the printed c
     assert.ok(lstatSync(envPath).isSymbolicLink());
     assert.equal(realpathSync(envPath), realpathSync(target));
     assert.match(readFileSync(target, 'utf8'), /AGENT_BOARD_MACHINE_KEY=abp1_enrolled/);
+    assert.throws(() => execFileSync('sh', ['-c', commands[2] ?? ''], { stdio: 'ignore' }));
+    assertCredentialsKept(envPath, target);
   } finally {
     rmSync(f.dir, { recursive: true });
   }
 });
+
+test('the last printed command does nothing when it runs on a link, so it cannot lose the credentials', async () => {
+  const { f, envPath, transport, context } = machine(RAW);
+  try {
+    const target = join(f.dir, 'elsewhere-env');
+    renameSync(envPath, target);
+    symlinkSync(target, envPath);
+    await runMachineKeyStep(context, transport);
+    const last = f.printed.filter((line) => line.startsWith('  ')).at(-1) ?? '';
+    assert.throws(() => execFileSync('sh', ['-c', last], { stdio: 'ignore' }));
+    assert.equal(readFileSync(target, 'utf8'), RAW);
+    assert.ok(lstatSync(envPath).isSymbolicLink());
+    assert.equal(realpathSync(envPath), realpathSync(target));
+    assert.ok(lstatSync(target).isFile());
+  } finally {
+    rmSync(f.dir, { recursive: true });
+  }
+});
+
+function assertCredentialsKept(envPath: string, target: string): void {
+  assert.ok(lstatSync(envPath).isSymbolicLink());
+  assert.ok(lstatSync(target).isFile());
+  assert.equal(realpathSync(envPath), realpathSync(target));
+  const kept = readFileSync(target, 'utf8');
+  assert.match(kept, /^AGENT_BOARD_TOKEN=abm_t$/m);
+  assert.match(kept, /^AGENT_BOARD_DATA_KEY=/m);
+  assert.match(kept, /^AGENT_BOARD_MACHINE_KEY=abp1_enrolled$/m);
+}
 
 test('a symlinked env prints nothing when the step would not have written to it', async () => {
   const noDataKey = machine('AGENT_BOARD_TOKEN=abm_t\n');
