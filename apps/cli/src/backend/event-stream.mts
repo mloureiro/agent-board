@@ -5,7 +5,7 @@
  */
 import { ConfigError } from '../config/config.mts';
 import { errorText } from '../output/text.mts';
-import { BackendError, machineHeaders } from './backend.mts';
+import { BackendError, isRotationRefusal, machineHeaders, ROTATION_SKIP_MESSAGE } from './backend.mts';
 import type { Fetch } from './backend.mts';
 import { createSseParser } from './sse.mts';
 import type { SseEvent } from './sse.mts';
@@ -144,6 +144,11 @@ export async function holdEventStream<Target extends Pick<WebConfig, 'url' | 'to
         'connecting',
       );
       if (response.status === 401) throw new RefusedStream(REFUSED_TOKEN_MESSAGE);
+      if (isRotationRefusal(response)) {
+        const rotating = new BackendError(ROTATION_SKIP_MESSAGE, response.status, true);
+        rotating.contractMismatch = 'rotating';
+        throw rotating;
+      }
       if (!response.ok || response.body === null)
         throw new Error(`the board answered the event stream with HTTP ${response.status}`);
       connectedAt = timers.now();
@@ -175,7 +180,9 @@ export async function holdEventStream<Target extends Pick<WebConfig, 'url' | 'to
       }
       if (
         error instanceof BackendError &&
-        (error.contractMismatch === 'server-older' || error.missingFeature !== undefined)
+        (error.contractMismatch === 'server-older' ||
+          error.contractMismatch === 'rotating' ||
+          error.missingFeature !== undefined)
       ) {
         if (error.message !== loggedOlder) log(error.message);
         loggedOlder = error.message;

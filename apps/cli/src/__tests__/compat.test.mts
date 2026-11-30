@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BackendError } from '../backend/backend.mts';
-import { skipTickWhileServerOlder, warnSkippedOnce } from '../cli.mts';
+import { skipTickWhileBoardWaits, warnSkippedOnce } from '../cli.mts';
 
 const serverOlder = (): BackendError =>
   Object.assign(new BackendError('the board server is older than this CLI: it speaks API 6'), {
@@ -10,7 +10,7 @@ const serverOlder = (): BackendError =>
 
 test('a tick against an older server logs one line and ends without a failure', async () => {
   const lines: string[] = [];
-  await skipTickWhileServerOlder(
+  await skipTickWhileBoardWaits(
     async () => {
       throw serverOlder();
     },
@@ -19,9 +19,22 @@ test('a tick against an older server logs one line and ends without a failure', 
   assert.deepEqual(lines, ['skipped: the board server is older than this CLI: it speaks API 6']);
 });
 
+test('a tick against a board that is rotating its key logs one line and ends without a failure', async () => {
+  const lines: string[] = [];
+  await skipTickWhileBoardWaits(
+    async () => {
+      throw Object.assign(new BackendError('list-tasks: error from the board server (HTTP 503)', 503, true), {
+        contractMismatch: 'rotating' as const,
+      });
+    },
+    (line) => lines.push(line),
+  );
+  assert.deepEqual(lines, ['skipped: key rotation in progress']);
+});
+
 test('every other failure of a tick still fails it', async () => {
   const fails = (error: Error) =>
-    skipTickWhileServerOlder(
+    skipTickWhileBoardWaits(
       async () => Promise.reject(error),
       () => undefined,
     );

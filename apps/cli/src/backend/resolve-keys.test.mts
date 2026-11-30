@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  dedupeKeyIndex,
   deriveKeys,
   generateDataKey,
   generateMachineKey,
+  indexSeedOf,
+  indexSeedText,
   machineKeyFingerprint,
+  seal,
   wrapForMachine,
 } from '@agent-board/shared';
 import type { MachineKeyState, WireKeyState } from '@agent-board/shared';
@@ -176,4 +180,83 @@ test('a backend connects through its grant and seals with the key it opened', as
   assert.equal((await web.keys()).keyId, (await deriveKeys(DATA_KEY, OWNER, { index: true })).keyId);
   assert.deepEqual(seen, ['version', 'get-key']);
   assert.deepEqual(redundant, [true]);
+});
+
+const ROTATED_FEATURES = new Set([...SERVER_HAS, 'key.rotation']);
+
+// A board that rotated: a new data key, with the blind-index seed of the first key carried as an envelope under it.
+async function rotatedBoard() {
+  const dataKey = generateDataKey();
+  const keys = await deriveKeys(dataKey, OWNER);
+  const index = await seal(keys, 'key.index', 'index', indexSeedText(await indexSeedOf(DATA_KEY)));
+  const grant = await wrapForMachine({
+    owner: OWNER,
+    machine: 'box',
+    keyId: keys.keyId,
+    dataKey,
+    publicKey: MACHINE.publicKey,
+  });
+  return {
+    dataKey,
+    keys,
+    index,
+    grant,
+    identity: identity({ keyId: keys.keyId, features: ROTATED_FEATURES }),
+    answer: (state: MachineKeyState, withGrant = true): WireKeyState => ({
+      state,
+      keyId: keys.keyId,
+      ...(state === 'granted' && withGrant ? { grant } : {}),
+      index,
+      rotated: true,
+    }),
+  };
+}
+
+test('a granted machine keeps the blind indexes it computed before the board rotated', async () => {
+  const rotated = await rotatedBoard();
+  const checked = await resolveKeys(config, rotated.identity, board(rotated.answer('granted')).transport);
+  assert.ok('keys' in checked && checked.via === 'grant');
+  assert.equal(checked.keys.keyId, rotated.keys.keyId);
+  assert.equal(await dedupeKeyIndex(checked.keys, 'nightly'), await dedupeKeyIndex(KEYS, 'nightly'));
+  const fromNewKeyAlone = await deriveKeys(rotated.dataKey, OWNER, { index: true });
+  assert.notEqual(await dedupeKeyIndex(fromNewKeyAlone, 'nightly'), await dedupeKeyIndex(KEYS, 'nightly'));
+});
+
+test('a grant whose index envelope does not open is refused with a way out', async () => {
+  const rotated = await rotatedBoard();
+  const stranger = await seal(await deriveKeys(generateDataKey(), OWNER), 'key.index', 'index', 'AAAA');
+  await assert.rejects(
+    resolveKeys(config, rotated.identity, board({ ...rotated.answer('granted'), index: stranger }).transport),
+    /index key the board holds does not open/,
+  );
+});
+
+test('a machine on the old shared key is told the board rotated and how to enrol', async () => {
+  const rotated = await rotatedBoard();
+  const { transport, calls } = board(rotated.answer('none'));
+  const checked = await resolveKeys(
+    { ...config, machineKey: undefined, dataKey: DATA_KEY },
+    rotated.identity,
+    transport,
+  );
+  assert.ok('problem' in checked && checked.problem === 'different-key');
+  assert.equal(keyProblemMessage(checked), 'the board\'s key was rotated; enrol this machine with "board key enrol"');
+  assert.deepEqual(calls, ['state']);
+});
+
+test('a machine that already asked for its key is told to wait for the approval, not to enrol again', async () => {
+  const rotated = await rotatedBoard();
+  const checked = await resolveKeys(
+    { ...config, dataKey: DATA_KEY },
+    rotated.identity,
+    board(rotated.answer('pending')).transport,
+  );
+  assert.ok('problem' in checked && checked.problem === 'key-waiting');
+});
+
+test('a shared key that is the board key is never asked about the key state', async () => {
+  const { transport, calls } = board(answer('none'));
+  const checked = await resolveKeys({ ...config, machineKey: undefined, dataKey: DATA_KEY }, identity(), transport);
+  assert.ok('keys' in checked && checked.via === 'data-key');
+  assert.deepEqual(calls, []);
 });

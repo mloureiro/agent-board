@@ -24,6 +24,7 @@ import {
   isWireNoteAuthor,
   rejectUnknownKeys,
 } from './contract.mts';
+import { isEnvelope } from './crypto.mts';
 import { isRecord } from './guards.mts';
 import { parseKeyId, parseKeySlots } from './keys.mts';
 import type { KeySlot } from './keys.mts';
@@ -82,6 +83,8 @@ export interface ExportHeader {
   /** The key the envelopes are sealed with, and the slots that wrap it, so an import can ask for the old passphrase. */
   keyId: string;
   keySlots: KeySlot[];
+  /** The sealed seed of the blind-index key of a board that rotated; absent from a board that never did. */
+  index?: string;
   /** Whether the transcript tables are in the file. */
   transcripts: boolean;
   /** Browser preferences, which live outside the database. */
@@ -127,7 +130,7 @@ export function parseExportHeader(line: string): ExportHeader {
     throw new ContractError(`This export was made by a newer version of the board (format version ${version}).`);
   rejectUnknownKeys(
     obj,
-    ['format', 'version', 'exportedAt', 'owner', 'keyId', 'keySlots', 'transcripts', 'prefs'],
+    ['format', 'version', 'exportedAt', 'owner', 'keyId', 'keySlots', 'index', 'transcripts', 'prefs'],
     'The export header',
   );
   const { exportedAt, owner, transcripts } = obj;
@@ -137,6 +140,9 @@ export function parseExportHeader(line: string): ExportHeader {
     throw new ContractError('The export header has no valid username.');
   if (typeof transcripts !== 'boolean')
     throw new ContractError('The export header does not say whether it has transcripts.');
+  const index = obj['index'];
+  if (index !== undefined && (typeof index !== 'string' || !isEnvelope(index)))
+    throw new ContractError('The export header has an index that is not an encrypted value.');
   return {
     format: EXPORT_FORMAT,
     version: EXPORT_VERSION,
@@ -144,6 +150,7 @@ export function parseExportHeader(line: string): ExportHeader {
     owner,
     keyId: parseKeyId(obj['keyId']),
     keySlots: parseKeySlots(obj['keySlots']),
+    ...(index === undefined ? {} : { index }),
     transcripts,
     prefs: parsePrefs(obj['prefs']),
   };

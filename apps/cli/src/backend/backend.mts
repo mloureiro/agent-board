@@ -8,6 +8,7 @@ import {
   ContractError,
   isRecord,
   QuestionError,
+  ROTATING_HEADER,
   SERVER_FEATURE_LABELS,
   taskLabels,
 } from '@agent-board/shared';
@@ -24,8 +25,9 @@ export class BackendError extends Error {
   status: number | undefined;
   // Whether the status came in a JSON answer of the machine API; a login page or a proxy has a status too, and means something else.
   fromApi: boolean;
-  // Set when the API ranges do not fit, from those numbers and nothing the server wrote: which side is the older one.
-  contractMismatch: 'cli-older' | 'server-older' | undefined;
+  // Set when the API ranges do not fit, from those numbers and nothing the server wrote: which side is the older one. 'rotating'
+  // is not a mismatch: the board answered 503 with the header of a data-key rotation, which ends by itself.
+  contractMismatch: 'cli-older' | 'server-older' | 'rotating' | undefined;
   // Set when the server lacks a feature this call needs; the name is this CLI's own, never the server's.
   missingFeature: ServerFeature | undefined;
 
@@ -41,6 +43,12 @@ export class BackendError extends Error {
 export function isPermanentRefusal(error: unknown): boolean {
   return error instanceof BackendError && [400, 404, 409, 413, 422].includes(error.status ?? 0);
 }
+
+export const ROTATION_SKIP_MESSAGE = 'key rotation in progress';
+
+/** Whether an answer is the board's refusal during a data-key rotation: 503 with its header, which a proxy's 503 lacks. */
+export const isRotationRefusal = (response: Pick<Response, 'status' | 'headers'>): boolean =>
+  response.status === 503 && response.headers.get(ROTATING_HEADER) === '1';
 
 function missingFeature(feature: ServerFeature): BackendError {
   const error = new BackendError(
@@ -126,7 +134,9 @@ export async function callServer(
     );
   }
   if (!response.ok) {
-    throw new BackendError(`${command}: ${serverError(payload, response.status)}`, response.status, true);
+    const refusal = new BackendError(`${command}: ${serverError(payload, response.status)}`, response.status, true);
+    if (isRotationRefusal(response)) refusal.contractMismatch = 'rotating';
+    throw refusal;
   }
   if (!isRecord(payload) || !('result' in payload)) throw new BackendError(`${command}: the answer has no result`);
   return payload['result'];

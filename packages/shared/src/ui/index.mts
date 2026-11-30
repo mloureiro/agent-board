@@ -11,3 +11,4 @@ export * from './sharedAgents.mts';
 export * from './responses.mts';
 export * from './boardImport.mts';
 export * from './plainBoard.mts';
+export * from './keyRotation.mts';

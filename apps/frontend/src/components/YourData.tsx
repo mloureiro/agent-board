@@ -43,7 +43,7 @@ function ExportSection() {
       if (fresh.data === undefined) throw fresh.error;
       const stored = await client.keys.get.query(undefined, { signal: own.signal });
       if (stored === null) throw new Error('This board has no key to export.');
-      const { keyId, slots } = parseStoredKeys(stored);
+      const { keyId, slots, index } = parseStoredKeys(stored);
       const keySetup = { keyId, slots };
       if (keySetup.keyId !== keys.keyId)
         throw new Error('The board’s key is not the one this browser uses. Reload the page.');
@@ -51,6 +51,7 @@ function ExportSection() {
       const blob = await buildExport({
         owner: keys.owner,
         keySetup,
+        index,
         includeTranscripts,
         prefs: readBoardPrefs(),
         total,
