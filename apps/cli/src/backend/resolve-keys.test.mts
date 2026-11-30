@@ -160,6 +160,18 @@ test('a machine that holds only the shared key behaves as before, and a board wi
   assert.deepEqual(empty, { problem: 'board-has-no-key' });
 });
 
+test('a server without key rotation is never asked about the key state when the shared key is not the board key', async () => {
+  const { transport, calls } = board(answer('none'));
+  const withoutRotation = new Set([...SERVER_HAS].filter((feature) => feature !== 'key.rotation'));
+  const checked = await resolveKeys(
+    { url: 'https://board.example', token: 't', dataKey: generateDataKey() },
+    identity({ features: withoutRotation }),
+    transport,
+  );
+  assert.equal('problem' in checked && checked.problem, 'different-key');
+  assert.deepEqual(calls, []);
+});
+
 test('two key ids in one connection are refused instead of guessed', async () => {
   const { transport } = board({ state: 'granted', keyId: '0123456789abcdef', grant: GRANT });
   await assert.rejects(resolveKeys(config, identity(), transport), /two different data keys/);

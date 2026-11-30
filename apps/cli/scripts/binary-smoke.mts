@@ -134,6 +134,7 @@ const server = createServer((request: IncomingMessage, response: ServerResponse)
     }
     const results: Record<string, unknown> = {
       version: { contract: LEGACY_CONTRACT, owner: OWNER, keyId: fake.keyId, api: fake.api, features: fake.features },
+      'get-key': { state: 'none', keyId: fake.keyId },
       'list-tasks': fake.tasks,
       'get-task': fake.current,
       fail: { applied: true, task: fake.current },
