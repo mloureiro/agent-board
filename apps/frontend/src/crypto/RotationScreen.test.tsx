@@ -10,7 +10,7 @@ import { createKeySetup } from './unlocker';
 
 const driver = vi.hoisted(() => ({ run: vi.fn(), resume: vi.fn(), lockHeld: vi.fn(async () => false) }));
 const replaceSlots = vi.hoisted(() => vi.fn(async (_: unknown) => null));
-const board = vi.hoisted(() => ({ current: null as unknown }));
+const board = vi.hoisted(() => ({ current: null as unknown, gate: null as Promise<void> | null }));
 
 vi.mock('@agent-board/shared/ui', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@agent-board/shared/ui')>()),
@@ -24,7 +24,15 @@ vi.mock('../lib/trpc', () => ({
   useRawTRPCClient: () => ({}),
   useTRPC: () => ({
     keys: {
-      get: { queryOptions: () => ({ queryKey: ['keys'], queryFn: async () => board.current }) },
+      get: {
+        queryOptions: () => ({
+          queryKey: ['keys'],
+          queryFn: async () => {
+            await board.gate;
+            return board.current;
+          },
+        }),
+      },
       replaceSlots: { mutationOptions: () => ({ mutationFn: replaceSlots }) },
     },
   }),
@@ -75,6 +83,7 @@ beforeEach(() => {
   driver.lockHeld.mockReset();
   driver.lockHeld.mockResolvedValue(false);
   replaceSlots.mockClear();
+  board.gate = null;
   board.current = { ...rotated.setup, previousKeyId: oldKeys.keyId, index: null, rotation: null };
 });
 
@@ -222,6 +231,21 @@ describe('RotationScreen', () => {
     driver.lockHeld.mockResolvedValue(false);
     expect(await screen.findByLabelText('New passphrase', undefined, { timeout: 5_000 })).toBeInTheDocument();
     expect(driver.run).not.toHaveBeenCalled();
+  }, 10_000);
+
+  it('keeps Loading until keys.get answers when the lock frees, and never shows the passphrase form meanwhile', async () => {
+    driver.lockHeld.mockResolvedValue(true);
+    renderScreen();
+    expect(await screen.findByText('It is running in another tab.')).toBeInTheDocument();
+    let answer = () => {};
+    board.gate = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    driver.lockHeld.mockResolvedValue(false);
+    expect(await screen.findByText('Loading…', undefined, { timeout: 5_000 })).toBeInTheDocument();
+    expect(screen.queryByLabelText('New passphrase')).not.toBeInTheDocument();
+    answer();
+    expect(await screen.findByLabelText('New passphrase')).toBeInTheDocument();
   }, 10_000);
 
   it('does not take the rotation over when the other tab pauses, and runs only when Resume is pressed', async () => {

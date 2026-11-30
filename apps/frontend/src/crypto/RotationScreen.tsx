@@ -383,6 +383,22 @@ function Working({ owner, stored, oldKeys, adopted, onFinished }: Omit<Props, 'f
     gcTime: 0,
     enabled: lockWatch,
   });
+  const [lockSeenHeld, setLockSeenHeld] = useState(false);
+  if (lockWatch && lockHeld.data === true && !lockSeenHeld) setLockSeenHeld(true);
+  const settling = lockWatch && lockSeenHeld && lockHeld.data === false;
+  useEffect(() => {
+    if (!settling) return;
+    let live = true;
+    queryClient
+      .fetchQuery({ ...trpc.keys.get.queryOptions(), staleTime: 0 })
+      .catch(() => undefined)
+      .finally(() => {
+        if (live) setLockSeenHeld(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, [settling, queryClient, trpc]);
   const following = useQuery({
     ...trpc.keys.get.queryOptions(),
     refetchInterval: FOLLOW_POLL_MS,
@@ -401,7 +417,7 @@ function Working({ owner, stored, oldKeys, adopted, onFinished }: Omit<Props, 'f
   }, [run.kind, queryClient, trpc]);
 
   if (session === null) {
-    if (!isOpen(stored) || lockHeld.data === undefined)
+    if (!isOpen(stored) || lockHeld.data === undefined || settling)
       return (
         <Frame title="Your board’s key is being rotated">
           <Text size="sm">Loading…</Text>

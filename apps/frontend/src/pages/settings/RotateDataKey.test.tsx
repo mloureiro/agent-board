@@ -90,11 +90,34 @@ describe('Rotate data key', () => {
     ).toBeInTheDocument();
   });
 
+  it('names the granted machines on a CLI below 0.43.0 or with no version, and not a current, dev or revoked one', async () => {
+    const granted = { state: 'granted' };
+    board.machines = [
+      { name: 'old', shown: 'old', revokedAt: null, key: granted, clientVersion: '0.42.0' },
+      { name: 'blank', shown: 'blank', revokedAt: null, key: granted, clientVersion: null },
+      { name: 'new', shown: 'new', revokedAt: null, key: granted, clientVersion: '0.43.0' },
+      { name: 'dev', shown: 'dev', revokedAt: null, key: granted, clientVersion: '0.43.0-dev' },
+      { name: 'gone', shown: 'gone', revokedAt: '2026-11-01T00:00:00.000Z', key: granted, clientVersion: '0.40.0' },
+      { name: 'shared', shown: 'shared', revokedAt: null, key: null, clientVersion: '0.40.0' },
+    ];
+    renderSection();
+    expect(
+      await screen.findByText(
+        /These machines run a CLI older than 0\.43\.0, which cannot take the new key and stays stopped after the rotation: old, blank\. Run board self-update on them first\./,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/stop after the rotation: shared\. Enrol them first\./)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Rotate data key' })).toBeInTheDocument();
+  });
+
   it('shows no machine alert when every machine has its own key', async () => {
-    board.machines = [{ name: 'wrath', shown: 'wrath', revokedAt: null, key: { state: 'granted' } }];
+    board.machines = [
+      { name: 'wrath', shown: 'wrath', revokedAt: null, key: { state: 'granted' }, clientVersion: '0.43.0' },
+    ];
     renderSection();
     await screen.findByLabelText('Current passphrase');
     expect(screen.queryByText(/run on the shared data key/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/older than 0\.43\.0/)).not.toBeInTheDocument();
   });
 
   it('begins only after the confirmation, with the key this browser holds, and hands the session to the gate', async () => {

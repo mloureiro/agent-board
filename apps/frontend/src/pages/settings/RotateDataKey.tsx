@@ -1,4 +1,4 @@
-import type { StoredKeys } from '@agent-board/shared';
+import { compareVersions, type StoredKeys } from '@agent-board/shared';
 import { Alert, Anchor, Button, Group, Paper, PasswordInput, Stack, Text, Title } from '@mantine/core';
 import { modals } from '@mantine/modals';
 import { IconAlertTriangle } from '@tabler/icons-react';
@@ -14,6 +14,8 @@ import { useSubmit } from '../../crypto/useSubmit';
 import { trpcTransport } from '../../lib/plainTrpc';
 import { parseRunningTasks } from '../../lib/runningTasks';
 import { useRawTRPCClient, useTRPC } from '../../lib/trpc';
+
+const ROTATION_CLI = '0.43.0';
 
 function Failure({ message }: { message: string }) {
   const running = parseRunningTasks(message);
@@ -56,7 +58,13 @@ export function RotateDataKey() {
         : { transport: trpcTransport(client), unlocker: { openDataKey, createKeySetup }, owner: keys.owner },
     [client, keys],
   );
-  const onShared = (machines.data ?? []).filter((machine) => !machine.revokedAt && machine.key == null);
+  const active = (machines.data ?? []).filter((machine) => !machine.revokedAt);
+  const onShared = active.filter((machine) => machine.key == null);
+  const needUpdate = active.filter(
+    (machine) =>
+      machine.key?.state === 'granted' &&
+      (machine.clientVersion == null || compareVersions(machine.clientVersion, ROTATION_CLI) < 0),
+  );
   const { busy, error, submit } = useSubmit(async () => {
     const stored = await queryClient.fetchQuery({ ...trpc.keys.get.queryOptions(), staleTime: 0 });
     if (keys === null || deps === null || stored === null || handoff === null)
@@ -88,6 +96,15 @@ export function RotateDataKey() {
             <Text size="sm">
               These machines run on the shared data key and stop after the rotation:{' '}
               {onShared.map((machine) => machine.shown).join(', ')}. Enrol them first.
+            </Text>
+          </Alert>
+        )}
+        {needUpdate.length > 0 && (
+          <Alert color="yellow" icon={<IconAlertTriangle size={18} />}>
+            <Text size="sm">
+              These machines run a CLI older than {ROTATION_CLI}, which cannot take the new key and stays stopped after
+              the rotation: {needUpdate.map((machine) => machine.shown).join(', ')}. Run board self-update on them
+              first.
             </Text>
           </Alert>
         )}
