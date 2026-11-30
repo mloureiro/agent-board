@@ -220,9 +220,42 @@ export interface UiRecoverySlot {
 
 export type UiKeySlot = UiPassphraseSlot | UiRecoverySlot;
 
+export interface UiKeyRotationCursor {
+  table: string;
+  after: string;
+}
+
+/** An open data-key rotation: the key it moves to, the slots that open it, and how far the re-seal got. */
+export interface UiKeyRotation {
+  newKeyId: string;
+  startedAt: IsoDate;
+  slots: UiKeySlot[];
+  /** The tables fully re-sealed. */
+  done: string[];
+  /** Where the table being re-sealed resumes: the export cursor after the last batch applied; null between tables. */
+  cursor: UiKeyRotationCursor | null;
+}
+
 export interface UiKeys {
   keyId: string;
   slots: UiKeySlot[];
+  /** The key id before the last rotation; null on a board that never rotated. */
+  previousKeyId?: string | null;
+  /** The sealed seed of the blind-index key once a rotation carried it over; null before. Absent from a server without `keys.rotation`. */
+  index?: Envelope | null;
+  /** Null when no rotation is open; absent from a server without `keys.rotation`. */
+  rotation?: UiKeyRotation | null;
+}
+
+export interface UiRotationGrant {
+  name: string;
+  publicKey: string;
+  grant: string;
+}
+
+export interface UiRotationRow {
+  /** The primary key columns of the table, and the sealed columns being replaced, under the property names of an export. */
+  [column: string]: string | number;
 }
 
 export interface UiSealedDocument {
@@ -331,6 +364,9 @@ export type UiAccountTable =
   | 'title_rules'
   | 'transcript_run'
   | 'transcript_event';
+
+/** The tables whose sealed columns a data-key rotation replaces: every one but the run headers, which hold none. */
+export type UiRotationTable = Exclude<UiAccountTable, 'transcript_run'>;
 
 export interface UiAccountSummary {
   running: number;
@@ -457,7 +493,11 @@ export interface UiInputs {
   'feeds.request': { machine: string; action: UiFeedAction; id: string };
   'keys.get': void;
   'keys.replaceSlots': { keyId: string; slots: UiKeySlot[] };
-  'keys.setup': { keyId: string; slots: UiKeySlot[] };
+  'keys.rotation.abort': { newKeyId: string };
+  'keys.rotation.reseal': { newKeyId: string; table: UiRotationTable; rows: UiRotationRow[]; cursor: string | null };
+  'keys.rotation.begin': { keyId: string; newKeyId: string; slots: UiKeySlot[]; index: Envelope };
+  'keys.rotation.commit': { newKeyId: string; grants: UiRotationGrant[] };
+  'keys.setup': { keyId: string; slots: UiKeySlot[]; index?: Envelope };
   'links.get': void;
   'links.set': UiDocumentSave;
   'machines.advertisedCli': void;
@@ -533,6 +573,10 @@ export interface UiOutputs {
   'feeds.request': void;
   'keys.get': UiKeys | null;
   'keys.replaceSlots': void;
+  'keys.rotation.abort': void;
+  'keys.rotation.reseal': { updated: number; skipped: number };
+  'keys.rotation.begin': void;
+  'keys.rotation.commit': void;
   'keys.setup': void;
   'links.get': UiSealedDocument | null;
   'links.set': void;

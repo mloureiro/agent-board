@@ -1,4 +1,4 @@
-import { parseKeySetup } from '@agent-board/shared';
+import { parseStoredKeys } from '@agent-board/shared';
 import { Alert, Button, Checkbox, Code, Divider, Group, Paper, Progress, Stack, Text, Title } from '@mantine/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
@@ -43,7 +43,8 @@ function ExportSection() {
       if (fresh.data === undefined) throw fresh.error;
       const stored = await client.keys.get.query(undefined, { signal: own.signal });
       if (stored === null) throw new Error('This board has no key to export.');
-      const keySetup = parseKeySetup(stored);
+      const { keyId, slots } = parseStoredKeys(stored);
+      const keySetup = { keyId, slots };
       if (keySetup.keyId !== keys.keyId)
         throw new Error('The board’s key is not the one this browser uses. Reload the page.');
       const total = exportRowCount(fresh.data, includeTranscripts);

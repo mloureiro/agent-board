@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ContractError } from './contract.mts';
-import { generateDataKey, isWrappedKey, wrapDataKey } from './crypto.mts';
-import { isKeyId, parseKeySetup, parseKeySlots } from './keys.mts';
+import { deriveKeys, generateDataKey, isWrappedKey, seal, wrapDataKey } from './crypto.mts';
+import { isKeyId, parseKeySetup, parseKeySlots, parseStoredKeys } from './keys.mts';
 
 const wrapped = await wrapDataKey(generateDataKey(), generateDataKey());
 const passphrase = { kind: 'passphrase', kdf: 'argon2id', m: 65536, t: 3, p: 1, salt: 'A'.repeat(22), wrapped };
@@ -72,4 +72,40 @@ test('parseKeySetup needs a 16 hex character key id', () => {
   assert.throws(() => parseKeySetup(null), ContractError);
   assert.ok(isKeyId('0573c0a7b6879764'));
   assert.ok(!isKeyId(5));
+});
+
+test('parseStoredKeys reads what a server before rotation sent as an unrotated board, and refuses a malformed rotation', async () => {
+  const setup = { keyId: '0573c0a7b6879764', slots: [passphrase] };
+  const none = { previousKeyId: null, index: null, rotation: null };
+  assert.deepEqual(parseStoredKeys(setup), { ...setup, ...none });
+  assert.deepEqual(parseStoredKeys({ ...setup, ...none }), { ...setup, ...none });
+
+  const keys = await deriveKeys(generateDataKey(), 'alice');
+  const index = await seal(keys, 'key.index', 'index', 'x');
+  const rotation = {
+    newKeyId: '1111111111111111',
+    startedAt: '2026-11-30T10:00:00.000Z',
+    slots: [passphrase, recovery],
+    done: ['task'],
+    cursor: { table: 'note', after: 'abc' },
+  };
+  assert.deepEqual(parseStoredKeys({ ...setup, previousKeyId: '2222222222222222', index, rotation }), {
+    ...setup,
+    previousKeyId: '2222222222222222',
+    index,
+    rotation,
+  });
+
+  for (const bad of [
+    { index: 'plain' },
+    { previousKeyId: 'xyz' },
+    { rotation: { ...rotation, extra: 1 } },
+    { rotation: { ...rotation, newKeyId: 'xyz' } },
+    { rotation: { ...rotation, slots: [] } },
+    { rotation: { ...rotation, done: [3] } },
+    { rotation: { ...rotation, cursor: { table: 'note' } } },
+    { extra: 1 },
+  ])
+    assert.throws(() => parseStoredKeys({ ...setup, ...bad }), ContractError);
+  assert.throws(() => parseStoredKeys(null), ContractError);
 });

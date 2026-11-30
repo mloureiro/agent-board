@@ -1,4 +1,4 @@
-import { ContractError } from '@agent-board/shared';
+import { ContractError, ROTATING_HEADER } from '@agent-board/shared';
 import { MIN_UI_CLIENT, parseUiApiHeader, UI_API_HEADER } from '@agent-board/shared/ui';
 import { TRPCError } from '@trpc/server';
 import { fastifyTRPCPlugin, type FastifyTRPCPluginOptions } from '@trpc/server/adapters/fastify';
@@ -12,7 +12,7 @@ import { OidcClient } from './services/auth/oidc';
 import { SAML_ACS_PATH } from './services/auth/saml';
 import { cookieValue, hashToken, sessionCookie, sessionOwner, tokenShaped } from './services/auth/sessions';
 import { Changes, CHANGES_DEBOUNCE_MS } from './services/changes';
-import { AppError, type AppErrorCode } from './services/errors';
+import { AppError, RotationInProgress, type AppErrorCode } from './services/errors';
 import { appRouter, type AppRouter } from './trpc/router';
 import { registerUiEvents } from './ui-events';
 
@@ -42,7 +42,9 @@ const STATUS: Record<AppErrorCode, number> = {
   FORBIDDEN: 403,
   NOT_FOUND: 404,
   CONFLICT: 409,
+  PRECONDITION_FAILED: 412,
   UNPROCESSABLE: 422,
+  SERVICE_UNAVAILABLE: 503,
 };
 
 export interface ServerOptions extends Partial<MachineApiOptions> {
@@ -76,6 +78,7 @@ export async function buildServer(config: Config, root: Db, options: ServerOptio
   app.decorateRequest('sessionHash', null);
   app.addHook('onClose', async () => changes.close());
   app.setErrorHandler((err, _req, reply) => {
+    if (err instanceof RotationInProgress) void reply.header(ROTATING_HEADER, '1');
     if (err instanceof AppError) return reply.status(STATUS[err.code]).send({ error: err.message });
     const status = (err as { statusCode?: number }).statusCode ?? 500;
     // Fastify's own 4xx (bad JSON, a too large body) are the client's fault; error is kept for server faults.

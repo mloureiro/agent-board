@@ -57,7 +57,8 @@ import type { Config } from './config';
 import type { Db, DbOrTx } from './db/client';
 import { withOwner } from './db/scope';
 import type { Changes } from './services/changes';
-import { AppError } from './services/errors';
+import { AppError, RotationInProgress } from './services/errors';
+import { rotationOpen } from './services/keyRotation';
 import { getKeys } from './services/keys';
 import {
   getKey,
@@ -384,7 +385,7 @@ async function handleMachineCall(
     }
     case 'get-key':
       parsed(() => rejectUnknownKeys(body, [], 'get-key'));
-      return getKey(db, machine);
+      return getKey(db, machine, { rotation: client.features.has('key.rotation') });
     case 'get-title-rules': {
       const stored = await getTitleRules(db);
       return stored === null ? null : { version: stored.version, document: stored.document };
@@ -550,6 +551,9 @@ const VIEW_SILENT_COMMANDS = new Set([
   'run-inbox',
 ]);
 
+/** The only commands a machine may send while the board's data key is being rotated: the handshake, the key itself and the liveness sign. */
+const ROTATION_OPEN_COMMANDS = new Set(['version', 'request-key', 'get-key', 'heartbeat']);
+
 export interface MachineApiOptions {
   /** How often an open event stream gets a ping and has its token checked again. */
   pingMs: number;
@@ -653,6 +657,7 @@ export function registerMachineApi(
       const { identity: machine } = authOf(req);
       const body = isRecord(req.body) ? req.body : {};
       const result = await withOwner(db, machine.owner, async (tx) => {
+        if (!ROTATION_OPEN_COMMANDS.has(command) && (await rotationOpen(tx, 'share'))) throw new RotationInProgress();
         // Only `version`, which every CLI process sends first: a worker that started before an update keeps sending
         // heartbeats from the old binary, and those must not make the machine look outdated again.
         if (command === 'version')

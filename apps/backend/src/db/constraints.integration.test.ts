@@ -221,6 +221,11 @@ describe('what the application role can store afterwards', () => {
           insert into machine (name, token_hash, key_public, key_state, key_requested_at, key_grant, key_record, key_granted_key_id)
           values ('laptop', 'hash', ${`abq1.${'A'.repeat(87)}`}, 'granted', now(), ${`abg1.${'A'.repeat(167)}`}, '{"publicKey":"x"}', '0123456789abcdef')`),
     ],
+    [
+      'app_user_key_index_sealed',
+      'a plain index seed',
+      (tx) => tx.execute(sql`update app_user set key_index = 'plain'`),
+    ],
     ['shared_agents_document_sealed', 'plain shared agents', (tx) => sharedAgents(tx, '{"version":1,"agents":{}}')],
     ['link_rules_document_sealed', 'plain link rules', (tx) => linkRules(tx, '{"version":1,"rules":[]}')],
     ['title_rules_document_sealed', 'plain title rules', (tx) => titleRules(tx, '{"version":1,"rules":[]}')],

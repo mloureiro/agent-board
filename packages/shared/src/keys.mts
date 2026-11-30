@@ -1,7 +1,7 @@
 // How a user's data key is stored on the server: one wrapped copy per way of unlocking it. The server keeps the slots
 // and cannot open them; the browser opens one with a passphrase or a recovery key.
 import { ContractError, rejectUnknownKeys } from './contract.mts';
-import { isWrappedKey } from './crypto.mts';
+import { isEnvelope, isWrappedKey } from './crypto.mts';
 import { isRecord } from './guards.mts';
 
 // Bounds on what a stored slot may ask a client to compute. The intended parameters are m = 65536 (64 MiB), t = 3, p = 1;
@@ -35,6 +35,36 @@ export type KeySlot = PassphraseSlot | RecoverySlot;
 export interface KeySetup {
   keyId: string;
   slots: KeySlot[];
+}
+
+// What a machine and a UI are told while a data-key rotation is open: a machine answers 503 with this text, a UI mutation
+// outside the rotation procedures is refused with it.
+export const KEY_ROTATION_REFUSAL = 'board key rotation in progress';
+// The header a machine's 503 refusal carries, so a client tells a rotation from any other outage.
+export const ROTATING_HEADER = 'x-board-rotating';
+
+export interface KeyRotationCursor {
+  table: string;
+  // The export cursor of the page after the last one applied, which the next page starts from.
+  after: string;
+}
+
+// An open rotation as a UI reads it: the key it moves to, the slots the new passphrase and recovery key open, and how far
+// the re-seal got. The index envelope stays on the server until the commit.
+export interface KeyRotationState {
+  newKeyId: string;
+  startedAt: string;
+  slots: KeySlot[];
+  done: string[];
+  cursor: KeyRotationCursor | null;
+}
+
+// What `keys.get` answers: the key, and what a rotation left or has open.
+export interface StoredKeys extends KeySetup {
+  previousKeyId: string | null;
+  // The sealed seed of the blind-index key, once a rotation carried it over; null on a board that never rotated.
+  index: string | null;
+  rotation: KeyRotationState | null;
 }
 
 // 16 bytes are 22 base64url characters, 64 bytes are 86.
@@ -103,4 +133,54 @@ export function parseKeySetup(value: unknown): KeySetup {
   if (!isRecord(value)) throw new ContractError('key setup must be a JSON object');
   rejectUnknownKeys(value, ['keyId', 'slots'], 'key setup');
   return { keyId: parseKeyId(value['keyId']), slots: parseKeySlots(value['slots']) };
+}
+
+const MAX_ROTATION_TABLES = 32;
+
+function parseRotationState(value: unknown): KeyRotationState {
+  if (!isRecord(value)) throw new ContractError('rotation must be a JSON object');
+  rejectUnknownKeys(value, ['newKeyId', 'startedAt', 'slots', 'done', 'cursor'], 'rotation');
+  const { startedAt, done, cursor } = value;
+  if (typeof startedAt !== 'string' || startedAt.length > 64)
+    throw new ContractError('rotation.startedAt must be a time');
+  if (
+    !Array.isArray(done) ||
+    done.length > MAX_ROTATION_TABLES ||
+    !done.every((table): table is string => typeof table === 'string' && table.length <= 64)
+  )
+    throw new ContractError('rotation.done must be a list of table names');
+  let parsedCursor: KeyRotationCursor | null = null;
+  if (cursor !== null) {
+    if (!isRecord(cursor)) throw new ContractError('rotation.cursor must be null or a JSON object');
+    rejectUnknownKeys(cursor, ['table', 'after'], 'rotation.cursor');
+    const { table, after } = cursor;
+    if (typeof table !== 'string' || table.length > 64 || typeof after !== 'string' || after.length > 1024)
+      throw new ContractError('rotation.cursor must name a table and a position');
+    parsedCursor = { table, after };
+  }
+  return {
+    newKeyId: parseKeyId(value['newKeyId']),
+    startedAt,
+    slots: parseKeySlots(value['slots']),
+    done,
+    cursor: parsedCursor,
+  };
+}
+
+// What `keys.get` stored: the key setup, and the rotation fields a server before key rotation does not send.
+export function parseStoredKeys(value: unknown): StoredKeys {
+  if (!isRecord(value)) throw new ContractError('keys must be a JSON object');
+  const { previousKeyId, index, rotation, ...setup } = value;
+  const { keyId, slots } = parseKeySetup(setup);
+  if (previousKeyId !== undefined && previousKeyId !== null && !isKeyId(previousKeyId))
+    throw new ContractError('previousKeyId must be null or a key id');
+  if (index !== undefined && index !== null && (typeof index !== 'string' || !isEnvelope(index)))
+    throw new ContractError('index must be null or an encrypted value');
+  return {
+    keyId,
+    slots,
+    previousKeyId: previousKeyId ?? null,
+    index: index ?? null,
+    rotation: rotation === undefined || rotation === null ? null : parseRotationState(rotation),
+  };
 }

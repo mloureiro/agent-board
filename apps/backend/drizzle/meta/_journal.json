@@ -379,6 +379,13 @@
       "when": 1795951103918,
       "tag": "0053_machine_keys",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1795998668841,
+      "tag": "0054_key_rotation",
+      "breakpoints": true
     }
   ]
 }

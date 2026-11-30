@@ -472,7 +472,7 @@ test('every request names this CLI, its API level and its client features: the c
   for (const { headers } of seen) {
     assert.match(headers.get('x-board-client') ?? '', /^\d+\.\d+\.\d+(-dev)?$/);
     assert.equal(headers.get('x-board-client-api'), String(API_VERSION));
-    assert.equal(headers.get(CLIENT_FEATURES_HEADER), 'schedule.after');
+    assert.equal(headers.get(CLIENT_FEATURES_HEADER), 'key.rotation,schedule.after');
   }
 });
 

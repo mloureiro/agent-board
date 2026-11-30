@@ -44,14 +44,14 @@ test('today the client vocabulary is empty: every enum value is the baseline', (
 });
 
 test('a client announces the capabilities of this build besides its vocabulary', () => {
-  assert.deepEqual(announcedClientFeatures(), ['schedule.after']);
+  assert.deepEqual(announcedClientFeatures(), ['key.rotation', 'schedule.after']);
   assert.deepEqual(announcedClientFeatures(ADDED, ['b.cap', 'schedule.after']), [
     'b.cap',
     'note.event',
     'schedule.after',
     'status.backlog',
   ]);
-  assert.deepEqual(CLIENT_CAPABILITIES, ['schedule.after']);
+  assert.deepEqual(CLIENT_CAPABILITIES, ['key.rotation', 'schedule.after']);
   assert.equal(parseClientFeatures(announcedClientFeatures().join(',')).has('schedule.after'), true);
 });
 
