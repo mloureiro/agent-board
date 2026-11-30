@@ -24,7 +24,9 @@ export function PassphraseModal({ title, description, confirmLabel, onClose, onS
         }}
       >
         <Stack>
-          <Text size="sm">{description}</Text>
+          <Text size="sm" component="div">
+            {description}
+          </Text>
           <PasswordInput
             label="Passphrase"
             value={passphrase}

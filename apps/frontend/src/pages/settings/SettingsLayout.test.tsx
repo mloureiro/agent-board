@@ -1,6 +1,21 @@
-import { decodeDataKey, deriveKeys, machineUsageBinding, type KeySetup, type Keys } from '@agent-board/shared';
+import {
+  decodeDataKey,
+  deriveKeys,
+  generateMachineKey,
+  machineKeyFingerprint,
+  machineKeyRecordBinding,
+  machineUsageBinding,
+  parseMachineKeyRecord,
+  toBase64Url,
+  unwrapForMachine,
+  type KeySetup,
+  type Keys,
+  type MachineKey,
+} from '@agent-board/shared';
+import { TRPCClientError } from '@trpc/client';
 import { MantineProvider } from '@mantine/core';
 import { ModalsProvider } from '@mantine/modals';
+import { notifications } from '@mantine/notifications';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -22,7 +37,16 @@ const TITLE = { field: 'title', context: 'task:abc' } as const;
 
 const revoke = vi.hoisted(() => vi.fn(async (_: unknown) => null));
 const issue = vi.hoisted(() => vi.fn(async (_: unknown) => ({ token: 'abm_secret-token' })));
+const grantKey = vi.hoisted(() => vi.fn(async (_: unknown) => null));
+const rejectKey = vi.hoisted(() => vi.fn(async (_: unknown) => null));
+const listed = vi.hoisted(() => ({ count: 0 }));
 interface MachineRow {
+  key?: {
+    state: 'pending' | 'granted' | 'rejected';
+    publicKey: string;
+    requestedAt: string;
+    record: string | null;
+  } | null;
   name: string;
   lastSeenAt: string | null;
   revokedAt: string | null;
@@ -91,6 +115,7 @@ vi.mock('../../lib/trpc', () => ({
         queryOptions: () => ({
           queryKey: ['machines'],
           queryFn: async () => {
+            listed.count += 1;
             if (machines.failure) throw machines.failure;
             return openMachines(held, machines.current as never);
           },
@@ -99,12 +124,16 @@ vi.mock('../../lib/trpc', () => ({
       advertisedCli: { queryOptions: () => ({ queryKey: ['advertisedCli'], queryFn: async () => '0.7.0' }) },
       issue: { mutationOptions: () => ({ mutationFn: issue }) },
       revoke: { mutationOptions: () => ({ mutationFn: revoke }) },
+      grantKey: { mutationOptions: () => ({ mutationFn: grantKey }) },
+      rejectKey: { mutationOptions: () => ({ mutationFn: rejectKey }) },
     },
     agents: {
       shared: { queryOptions: () => ({ queryKey: ['agents', 'shared'], queryFn: async () => null }) },
     },
   }),
 }));
+
+const actualTrpc = await vi.importActual<typeof import('../../lib/trpc')>('../../lib/trpc');
 
 const PASSPHRASE = 'correct horse battery staple';
 let setup: KeySetup;
@@ -116,7 +145,14 @@ function renderPage(path = '/settings/machines') {
     <MemoryRouter initialEntries={[path]}>
       <MantineProvider>
         <ModalsProvider>
-          <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <QueryClientProvider
+            client={
+              new QueryClient({
+                defaultOptions: { queries: { retry: false } },
+                mutationCache: actualTrpc.createClients().queryClient.getMutationCache(),
+              })
+            }
+          >
             <AccountDeletedProvider>
               <KeyProvider keys={held} lock={lock}>
                 <Routes>
@@ -139,7 +175,7 @@ function renderPage(path = '/settings/machines') {
 }
 
 const VALUE: Record<string, string> = {
-  AGENT_BOARD_TOKEN: 'abm_[A-Za-z0-9_-]+',
+  AGENT_BOARD_TOKEN: 'abm_secret-token',
   AGENT_BOARD_DATA_KEY: 'abk1_[A-Za-z0-9_-]{43}',
 };
 
@@ -154,6 +190,8 @@ beforeAll(async () => {
   sealedByBrowser = await sealerFor(made.keys)(TITLE, 'sealed in the browser');
 });
 
+afterEach(() => vi.restoreAllMocks());
+
 beforeEach(() => {
   authConfig.current = { login: false };
   revision.current = null;
@@ -161,6 +199,10 @@ beforeEach(() => {
   lock.mockClear();
   issue.mockClear();
   revoke.mockClear();
+  grantKey.mockReset();
+  grantKey.mockResolvedValue(null);
+  rejectKey.mockClear();
+  listed.count = 0;
   stored.current = setup;
   machines.failure = null;
   machines.current = [
@@ -168,11 +210,11 @@ beforeEach(() => {
   ];
 });
 
-async function askFor(button: string, passphrase: string) {
-  await userEvent.click(await screen.findByRole('button', { name: button }));
+async function askFor(open: string, confirm: string, passphrase: string) {
+  await userEvent.click(await screen.findByRole('button', { name: open }));
   const dialog = await screen.findByRole('dialog');
   await userEvent.type(within(dialog).getByLabelText('Passphrase', { selector: 'input' }), passphrase);
-  await userEvent.click(within(dialog).getByRole('button', { name: button }));
+  await userEvent.click(within(dialog).getByRole('button', { name: confirm }));
 }
 
 describe('a machine whose token carries a name the browser no longer accepts', () => {
@@ -185,7 +227,7 @@ describe('a machine whose token carries a name the browser no longer accepts', (
     expect(await screen.findByText('(invalid)')).toBeInTheDocument();
     expect(screen.queryByText(odd)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'New token' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Show data key' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Legacy data key' })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Revoke' }));
     const dialog = await screen.findByRole('dialog');
     expect(dialog.textContent).not.toContain('old laptop');
@@ -212,42 +254,41 @@ describe('a machines list that does not load', () => {
 });
 
 describe('machine enrolment', () => {
-  it('shows the token and a data key that opens what the browser sealed, after the passphrase', async () => {
+  it('shows only the token, without asking for the passphrase, and points at board init', async () => {
     renderPage();
     await userEvent.type(await screen.findByLabelText('Add a machine'), 'desktop');
-    await askFor('Create token', PASSPHRASE);
+    await userEvent.click(screen.getByRole('button', { name: 'Create token' }));
     await screen.findByText(/shown once/);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(issue.mock.calls[0]?.[0]).toEqual({ name: 'desktop' });
     expect(shownLine('AGENT_BOARD_TOKEN')).toBe('abm_secret-token');
-    const line = shownLine('AGENT_BOARD_DATA_KEY');
-    expect(line).toMatch(/^abk1_/);
-    const machineKeys = await deriveKeys(decodeDataKey(line ?? ''), 'jascha');
-    expect(machineKeys.keyId).toBe(setup.keyId);
-    expect(await openAs(machineKeys, TITLE, sealedByBrowser)).toBe('sealed in the browser');
+    expect(shownLine('AGENT_BOARD_DATA_KEY')).toBeUndefined();
+    expect(screen.getByText(/approve the fingerprint it prints here/)).toBeInTheDocument();
   });
 
-  it('refuses a name that is not a machine name before asking for the passphrase', async () => {
+  it('refuses a name that is not a machine name', async () => {
     renderPage();
     await userEvent.type(await screen.findByLabelText('Add a machine'), 'my laptop');
     expect(await screen.findByText(/^Use 1 to 64 characters/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Create token' })).toBeDisabled();
   });
 
-  it('issues no token when the passphrase is wrong', async () => {
+  it('shows the legacy data key, which opens what the browser sealed, after the passphrase', async () => {
     renderPage();
-    await userEvent.type(await screen.findByLabelText('Add a machine'), 'desktop');
-    await askFor('Create token', 'not the passphrase');
-    expect(await screen.findByText('Wrong passphrase or recovery key.')).toBeInTheDocument();
-    expect(issue).not.toHaveBeenCalled();
-    expect(shownLine('AGENT_BOARD_DATA_KEY')).toBeUndefined();
-  });
-
-  it('shows just the data key for a machine that already has a token', async () => {
-    renderPage();
-    await askFor('Show data key', PASSPHRASE);
+    await askFor('Legacy data key', 'Show data key', PASSPHRASE);
     await waitFor(() => expect(shownLine('AGENT_BOARD_DATA_KEY')).toMatch(/^abk1_/));
     expect(issue).not.toHaveBeenCalled();
     expect(shownLine('AGENT_BOARD_TOKEN')).toBeUndefined();
+    const machineKeys = await deriveKeys(decodeDataKey(shownLine('AGENT_BOARD_DATA_KEY') ?? ''), 'jascha');
+    expect(machineKeys.keyId).toBe(setup.keyId);
+    expect(await openAs(machineKeys, TITLE, sealedByBrowser)).toBe('sealed in the browser');
+  });
+
+  it('shows no legacy data key when the passphrase is wrong', async () => {
+    renderPage();
+    await askFor('Legacy data key', 'Show data key', 'not the passphrase');
+    expect(await screen.findByText('Wrong passphrase or recovery key.')).toBeInTheDocument();
+    expect(shownLine('AGENT_BOARD_DATA_KEY')).toBeUndefined();
   });
 
   // The board reports the slots and key id it likes. What is shown, or re-wrapped, must be the key this browser uses.
@@ -256,7 +297,7 @@ describe('machine enrolment', () => {
     expect(second.setup.keyId).not.toBe(setup.keyId);
     stored.current = second.setup;
     renderPage();
-    await askFor('Show data key', PASSPHRASE);
+    await askFor('Legacy data key', 'Show data key', PASSPHRASE);
     expect(await screen.findByText(/does not match the one the board is set up with/)).toBeInTheDocument();
     expect(shownLine('AGENT_BOARD_DATA_KEY')).toBeUndefined();
   });
@@ -267,6 +308,133 @@ describe('machine enrolment', () => {
     renderPage('/settings/encryption');
     expect(await screen.findByText(held.keyId)).toBeInTheDocument();
     expect(screen.queryByText(second.setup.keyId)).not.toBeInTheDocument();
+  });
+});
+
+describe('a machine asking for its own key', () => {
+  let machine: MachineKey;
+  const request = (publicKey: string, state: 'pending' | 'granted' | 'rejected' = 'pending') => ({
+    name: 'laptop',
+    lastSeenAt: null,
+    revokedAt: null,
+    clientVersion: '0.42.0',
+    clientStatus: 'current' as const,
+    key: { state, publicKey, requestedAt: '2026-11-29T10:00:00.000Z', record: null },
+  });
+
+  beforeAll(async () => {
+    machine = await generateMachineKey();
+  });
+
+  it('labels each key state, and a machine with none as running on the shared key', async () => {
+    machines.current = [
+      request(machine.publicKey, 'granted'),
+      { ...request(machine.publicKey, 'rejected'), name: 'desktop' },
+      { name: 'old', lastSeenAt: null, revokedAt: null },
+    ];
+    renderPage();
+    expect(await screen.findByText('own key')).toBeInTheDocument();
+    expect(screen.getByText('key rejected')).toBeInTheDocument();
+    expect(screen.getByText('shared key')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
+  });
+
+  it('shows a pending request with the fingerprint computed from its public key', async () => {
+    machines.current = [request(machine.publicKey)];
+    renderPage();
+    expect(await screen.findByText('waiting for key')).toBeInTheDocument();
+    const fingerprint = await machineKeyFingerprint(machine.publicKey);
+    expect(fingerprint).toMatch(/^[0-9A-Z]{4}(-[0-9A-Z]{4}){3}$/);
+    expect(await screen.findByText(fingerprint)).toBeInTheDocument();
+  });
+
+  it('approves with a grant only that machine can open and a record that names its key', async () => {
+    machines.current = [request(machine.publicKey)];
+    renderPage();
+    await askFor('Approve', 'Approve', PASSPHRASE);
+    await waitFor(() => expect(grantKey).toHaveBeenCalledTimes(1));
+    const sent = grantKey.mock.calls[0]?.[0] as {
+      name: string;
+      publicKey: string;
+      grant: string;
+      record: string;
+      keyId: string;
+    };
+    expect(sent).toMatchObject({ name: 'laptop', publicKey: machine.publicKey, keyId: held.keyId });
+    const dataKey = await unwrapForMachine({
+      owner: 'jascha',
+      machine: 'laptop',
+      keyId: held.keyId,
+      privateKey: machine.privateKey,
+      grant: sent.grant,
+    });
+    expect((await deriveKeys(dataKey, 'jascha')).keyId).toBe(setup.keyId);
+    const record = await openAs(held, machineKeyRecordBinding('laptop'), sent.record);
+    expect(parseMachineKeyRecord(record ?? '')).toBe(machine.publicKey);
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('shows the fingerprint to compare in the approval dialog and grants nothing for a wrong passphrase', async () => {
+    machines.current = [request(machine.publicKey)];
+    renderPage();
+    await askFor('Approve', 'Approve', 'not the passphrase');
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText('Wrong passphrase or recovery key.')).toBeInTheDocument();
+    expect(within(dialog).getByText(await machineKeyFingerprint(machine.publicKey))).toBeInTheDocument();
+    expect(grantKey).not.toHaveBeenCalled();
+  });
+
+  it('refuses to approve a public key that is not on the curve, and keeps the dialog open', async () => {
+    const offCurve = `abq1.${toBase64Url(new Uint8Array([4, ...new Array<number>(64).fill(1)]))}`;
+    machines.current = [request(offCurve)];
+    renderPage();
+    await askFor('Approve', 'Approve', PASSPHRASE);
+    expect(await screen.findByText(/cannot be approved/)).toBeInTheDocument();
+    expect(grantKey).not.toHaveBeenCalled();
+  });
+
+  it('closes the dialog and reloads the list when the request changed while it was open', async () => {
+    grantKey.mockRejectedValue(
+      new TRPCClientError('conflict', { result: { error: { data: { code: 'CONFLICT' } } } } as never),
+    );
+    machines.current = [request(machine.publicKey)];
+    renderPage();
+    await askFor('Approve', 'Approve', PASSPHRASE);
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await waitFor(() => expect(listed.count).toBeGreaterThan(1));
+  });
+
+  it('tells the user once, in yellow, that the request changed', async () => {
+    const show = vi.spyOn(notifications, 'show').mockReturnValue('id');
+    grantKey.mockRejectedValue(
+      new TRPCClientError('conflict', { result: { error: { data: { code: 'CONFLICT' } } } } as never),
+    );
+    machines.current = [request(machine.publicKey)];
+    renderPage();
+    await askFor('Approve', 'Approve', PASSPHRASE);
+    await waitFor(() => expect(show).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(show).toHaveBeenCalledTimes(1);
+    expect(show).toHaveBeenCalledWith({ color: 'yellow', message: 'The request changed. Check the new fingerprint.' });
+  });
+
+  it('still shows an approval that fails for another reason', async () => {
+    const show = vi.spyOn(notifications, 'show').mockReturnValue('id');
+    grantKey.mockRejectedValue(
+      new TRPCClientError('forbidden', { result: { error: { data: { code: 'FORBIDDEN' } } } } as never),
+    );
+    machines.current = [request(machine.publicKey)];
+    renderPage();
+    await askFor('Approve', 'Approve', PASSPHRASE);
+    await waitFor(() => expect(show).toHaveBeenCalledWith(expect.objectContaining({ color: 'red', title: 'Failed' })));
+  });
+
+  it('rejects the request it shows', async () => {
+    machines.current = [request(machine.publicKey)];
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: 'Reject' }));
+    await waitFor(() => expect(rejectKey).toHaveBeenCalledTimes(1));
+    expect(rejectKey.mock.calls[0]?.[0]).toEqual({ name: 'laptop', publicKey: machine.publicKey });
   });
 });
 

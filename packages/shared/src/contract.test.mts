@@ -25,6 +25,8 @@ import {
   parseWireAddScheduleResult,
   parseWireAsk,
   parseWireFailResult,
+  parseWireKeyRequest,
+  parseWireKeyState,
   parseWireNote,
   parseWireNoteInput,
   parseWirePr,
@@ -58,6 +60,7 @@ import {
 } from './contract.mts';
 import { blindIndex, deriveKeys, envelopeLength, generateDataKey, seal } from './crypto.mts';
 import type { Field } from './crypto.mts';
+import { generateMachineKey, wrapForMachine } from './machineKey.mts';
 
 const keys = await deriveKeys(generateDataKey(), 'alice', { index: true });
 const sealed = (field: Field, text = 'x', context = ''): Promise<string> => seal(keys, field, context, text);
@@ -1405,4 +1408,32 @@ test('list-machines answers are shape-checked', () => {
   });
   assert.throws(() => parseListMachines({ machines: [{ ...entry, name: 'a b' }] }), /machine name/);
   assert.throws(() => parseListMachines({ machines: [{ ...entry, lastSeenAt: 'yesterday' }] }), /lastSeenAt/);
+});
+
+test('request-key and get-key bodies are shape-checked', async () => {
+  const { publicKey } = await generateMachineKey();
+  assert.deepEqual(parseWireKeyRequest({ publicKey }), { publicKey });
+  for (const bad of [{}, { publicKey: 'abq1.short' }, { publicKey: 3 }, { publicKey, extra: 1 }, 'abq1.x'])
+    assert.throws(() => parseWireKeyRequest(bad), ContractError);
+
+  const grant = await wrapForMachine({
+    owner: 'alice',
+    machine: 'laptop',
+    keyId: '0123456789abcdef',
+    dataKey: generateDataKey(),
+    publicKey,
+  });
+  assert.deepEqual(parseWireKeyState({ state: 'none', keyId: null }), { state: 'none', keyId: null });
+  assert.deepEqual(parseWireKeyState({ state: 'granted', keyId: '0123456789abcdef', grant }), {
+    state: 'granted',
+    keyId: '0123456789abcdef',
+    grant,
+  });
+  for (const bad of [
+    { state: 'maybe', keyId: null },
+    { state: 'none', keyId: 'xyz' },
+    { state: 'pending', keyId: null, grant },
+    { state: 'granted', keyId: null, grant: 'abg1.short' },
+  ])
+    assert.throws(() => parseWireKeyState(bad), ContractError);
 });

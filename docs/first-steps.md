@@ -94,11 +94,11 @@ Two things about `dirs` surprise people:
 - **The list is enforced as soon as it has one entry.** From then on `board schedule` refuses in an unlisted directory, and a task that would start in one ends in Needs me with the path and the fix.
 - **The default directory has to be listed too.** A fresh config has `defaultCwd` set to `~`. After the first `board dirs add`, `board doctor` fails until you run `board dirs set default true` in one checkout. `board dirs add --from-config` also clears the failure, but it lists your whole home directory.
 
-A second machine needs its own token from **Settings › Machines** and the same data key. A task stays on the machine it was scheduled from, since its directory and session live there. See [Two machines](workers.md#two-machines).
+A second machine needs its own token from **Settings › Machines** and its own key. Run `board init` on it with the token: it makes a key pair, prints a fingerprint such as `K7QM-2XPD-9RTA-44FV` and waits for you to approve that fingerprint in **Settings › Machines**. No copy of your data key goes to the machine by hand. A task stays on the machine it was scheduled from, since its directory and session live there. See [Two machines](workers.md#two-machines).
 
 ## When something looks wrong
 
-- `board doctor` checks config, token, data key, server version and units.
+- `board doctor` checks config, token, the machine's key, server version and units.
 - A task that failed says why in its thread and shows the end of its log. The full log is `~/.local/state/agent-board/logs/<task>.log` on the machine that ran it.
 - A task that sits in Todo usually waits for a machine that is off, a free slot, a start time or a usage limit. `board logs dispatch` (on Linux `journalctl --user -u agent-board-dispatch`) shows what each tick decided. After you change the CLI or its checkout, `board restart` restarts the units.
 - A running task whose agent has been quiet for 20 minutes offers **Take back** on its page.

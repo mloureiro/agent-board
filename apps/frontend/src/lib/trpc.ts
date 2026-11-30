@@ -4,6 +4,7 @@ import { MutationCache, QueryCache, QueryClient, type QueryKey } from '@tanstack
 import { createTRPCClient, httpBatchLink, TRPCClientError } from '@trpc/client';
 import { useMemo } from 'react';
 import { useKeys } from '../crypto/KeyContext';
+import { isConflict } from './conflict';
 import { createPlainTRPC, type PlainTRPC } from './plainTrpc';
 import { uiGuardLink } from './uiGuard';
 import { useRawTRPC, useRawTRPCClient } from './rawTrpc';
@@ -69,8 +70,9 @@ export function createClients() {
     // a returned promise holds every mutation's own onSuccess until all active queries have refetched.
     mutationCache: new MutationCache({
       onSuccess: () => void queryClient.invalidateQueries(),
-      onError: (err) => {
+      onError: (err, _variables, _context, mutation) => {
         if (isUnauthorized(err)) sessionEnded(err);
+        else if (mutation.meta?.conflictHandled && isConflict(err)) return;
         else notifications.show({ color: 'red', title: 'Failed', message: errorMessage(err) });
       },
     }),

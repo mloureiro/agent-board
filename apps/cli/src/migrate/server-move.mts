@@ -1,11 +1,12 @@
 import { lstatSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { isRecord } from '@agent-board/shared';
-import type { ListedMachine } from '@agent-board/shared';
+import { isRecord, machineKeyFingerprint, publicKeyOf } from '@agent-board/shared';
+import type { ListedMachine, MachineKeyState } from '@agent-board/shared';
 import { UsageError } from '../cli.mts';
 import { BackendError } from '../backend/backend.mts';
 import { checkDataKey } from '../backend/contract-check.mts';
 import type { ServerIdentity } from '../backend/contract-check.mts';
+import type { KeyTransport } from '../backend/machine-key.mts';
 import { checkBoardUrl, loadWebConfig } from '../backend/web-config.mts';
 import type { WebConfig } from '../backend/web-config.mts';
 import { forgetAppliedVersion } from '../config/board-agents.mts';
@@ -29,9 +30,11 @@ export interface ServerMoveDeps extends Pick<
   // What the board at `config.url` says of itself, as `verifyContract` returns it.
   verify: (config: Pick<WebConfig, 'url' | 'token'>) => Promise<ServerIdentity>;
   listMachines: (config: Pick<WebConfig, 'url' | 'token'>) => Promise<ListedMachine[]>;
+  keys: KeyTransport;
 }
 
 const ACTIVE_WITHIN_MS = 15 * 60 * 1000;
+const KEY_REFUSED_HINT = 'once this machine points there, run "board key enrol --force" to ask with a new key';
 const IMPORT_FIRST = 'import your board export there first (Settings › Account › Your data), then run this again';
 
 const refuse = (message: string): SystemError => new SystemError(`${message}; nothing was changed`);
@@ -121,6 +124,63 @@ function movedWebJson(path: string, url: string): { text: string; mode: number }
   return { text: `${JSON.stringify({ ...raw, url }, null, 2)}\n`, mode: info.mode & 0o777 };
 }
 
+async function sourceKeyId(
+  deps: ServerMoveDeps,
+  source: WebConfig,
+  sourceIdentity: ServerIdentity | undefined,
+  identity: ServerIdentity,
+  target: string,
+): Promise<string> {
+  if (source.dataKey !== undefined) {
+    const key = await checkDataKey(source.dataKey, identity);
+    if ('keys' in key) return key.keys.keyId;
+    throw refuse(
+      key.problem === 'board-has-no-key'
+        ? `${target} holds no data key yet: ${IMPORT_FIRST}`
+        : `${target} holds another board (key id ${key.boards}, this machine's key id ${key.mine})`,
+    );
+  }
+  if (identity.keyId === null) throw refuse(`${target} holds no data key yet: ${IMPORT_FIRST}`);
+  if (!identity.features.has('machine.key-grant'))
+    throw refuse(
+      `${target} cannot grant a key to a machine yet, and this machine holds no shared data key: update that board server first`,
+    );
+  if (sourceIdentity === undefined) return identity.keyId;
+  let boards: string | null;
+  try {
+    boards = (await deps.keys.state(source)).keyId;
+  } catch (error) {
+    throw refuse(`cannot read the key id of ${source.url} (${errorText(error)})`);
+  }
+  if (boards !== identity.keyId)
+    throw refuse(`${target} holds another board (key id ${identity.keyId}, this machine's key id ${boards})`);
+  return identity.keyId;
+}
+
+async function requestOnTarget(
+  deps: ServerMoveDeps,
+  source: WebConfig,
+  identity: ServerIdentity,
+  target: string,
+): Promise<string | undefined> {
+  if (source.machineKey === undefined || !identity.features.has('machine.key-grant')) return undefined;
+  const publicKey = await publicKeyOf(source.machineKey);
+  const fingerprint = await machineKeyFingerprint(publicKey);
+  let state: MachineKeyState;
+  try {
+    state = await deps.keys.request({ url: target, token: source.token }, publicKey);
+  } catch (error) {
+    throw refuse(`cannot ask ${target} for this machine's key (${errorText(error)})`);
+  }
+  if (state === 'granted') return `${target} has approved this machine's key ${fingerprint} already`;
+  if (state === 'rejected') return `${target} refused this machine's key ${fingerprint}: ${KEY_REFUSED_HINT}`;
+  const until =
+    source.dataKey === undefined
+      ? 'until then this machine cannot read that board'
+      : 'until then this machine works on the shared data key';
+  return `${target} needs you to approve this machine's key ${fingerprint} in Settings › Machines; ${until}`;
+}
+
 export async function moveServer(deps: ServerMoveDeps, rawUrl: string): Promise<'moved' | 'declined' | 'unchanged'> {
   const { configDir, stateDir } = deps.paths;
   if (!deps.interactive)
@@ -151,15 +211,9 @@ export async function moveServer(deps: ServerMoveDeps, rawUrl: string): Promise<
     throw refuse(
       `${target} signs you in as ${identity.owner}, but the board at ${source.url} belongs to ${sourceIdentity.owner}`,
     );
-  const key = await checkDataKey(source.dataKey, identity);
-  if ('problem' in key)
-    throw refuse(
-      key.problem === 'board-has-no-key'
-        ? `${target} holds no data key yet: ${IMPORT_FIRST}`
-        : `${target} holds another board (key id ${key.boards}, this machine's key id ${key.mine})`,
-    );
+  const keyId = await sourceKeyId(deps, source, sourceIdentity, identity, target);
   deps.print(
-    `checked ${target}: it accepts this machine's token and holds the board of ${identity.owner} (key id ${key.keys.keyId})`,
+    `checked ${target}: it accepts this machine's token and holds the board of ${identity.owner} (key id ${keyId})`,
   );
 
   const running = await deps.activeWorkers();
@@ -179,6 +233,7 @@ export async function moveServer(deps: ServerMoveDeps, rawUrl: string): Promise<
     deps.print('nothing changed');
     return 'declined';
   }
+  const keyNote = await requestOnTarget(deps, source, identity, target);
 
   takeLock(stateDir, { adoptParent: false });
   let staged: string | undefined;
@@ -214,6 +269,7 @@ export async function moveServer(deps: ServerMoveDeps, rawUrl: string): Promise<
       throw refuse(`cannot replace ${webPath} (${errorText(error)}); the backup is at ${backupDir}`);
     }
     deps.print(`this machine now points at ${target}; the backup is at ${backupDir}`);
+    if (keyNote !== undefined) deps.print(keyNote);
     for (const line of resetServerDerivedState(deps, identity)) deps.print(line);
     const restarted = await deps.restart();
     if (restarted !== undefined) deps.print(restarted);

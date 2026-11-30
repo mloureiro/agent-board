@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { encodeDataKey, generateDataKey } from '@agent-board/shared';
+import { encodeDataKey, encodeMachinePrivateKey, generateDataKey, generateMachineKey } from '@agent-board/shared';
 import { checkBoardUrl, parseWebConfig } from './web-config.mts';
 import { DATA_KEY } from '../__tests__/helpers/fakes.mts';
 
@@ -45,4 +45,31 @@ test('a board URL with whitespace anywhere is refused', () => {
     'https://board.example.com/a b',
   ])
     assert.throws(() => checkBoardUrl(url), /http\(s\) URL/, JSON.stringify(url));
+});
+
+test('a machine key stands in for the data key, and both may be held while a machine moves over', async () => {
+  const url = { url: 'https://board.example' };
+  const machine = await generateMachineKey();
+  const line = encodeMachinePrivateKey(machine.privateKey);
+  const only = parseWebConfig(url, { AGENT_BOARD_TOKEN: 't', AGENT_BOARD_MACHINE_KEY: line }, 'box');
+  assert.deepEqual(only, { url: 'https://board.example', token: 't', machine: 'box', machineKey: machine.privateKey });
+  const both = parseWebConfig(url, { ...ENV, AGENT_BOARD_MACHINE_KEY: line });
+  assert.deepEqual(both.dataKey, DATA_KEY);
+  assert.deepEqual(both.machineKey, machine.privateKey);
+});
+
+test('a missing key names both lines, and a damaged machine key is refused without echoing it', async () => {
+  const url = { url: 'https://board.example' };
+  assert.throws(
+    () => parseWebConfig(url, { AGENT_BOARD_TOKEN: 't' }),
+    /AGENT_BOARD_MACHINE_KEY \(run "board key enrol"\) or AGENT_BOARD_DATA_KEY/,
+  );
+  const damaged = 'abp1_secretdamagedsecret';
+  assert.throws(
+    () => parseWebConfig(url, { AGENT_BOARD_TOKEN: 't', AGENT_BOARD_MACHINE_KEY: damaged }),
+    (error: unknown) =>
+      error instanceof Error &&
+      /not a machine key.*board key enrol --force/.test(error.message) &&
+      !error.message.includes('secretdamaged'),
+  );
 });

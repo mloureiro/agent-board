@@ -16,6 +16,8 @@
 //   machine.catalog machine:<name> (the skills and models the machine's CLI found, one JSON document)
 //   machine.usage  machine:<name> (the usage limits, readings and held tasks the machine's CLI found, one JSON document)
 //   machine.feeds machine:<name> (the feeds the machine's CLI runs: names, timers and last runs, one JSON document)
+//   machine.key    machine:<name> (the public key the user approved for the machine, one JSON document)
+//   key.index      index (the seed of the blind-index key, kept across a data-key rotation)
 //   agents.shared  agents:v<version> (every agent definition the user pushed to the board, one JSON document; see sharedAgents.mts)
 //   links          links:v<version> (the link rules the user set in the browser, one JSON document; see linkRules.mts)
 //   titles         titles:v<version> (the title rules the user set in the browser, read by the CLI too; see titleRules.mts)
@@ -66,15 +68,18 @@ import type {
   WireNoteInput,
   WireTaskPr,
 } from './contract.mts';
-import { blindIndex } from './crypto.mts';
+import { blindIndex, fromBase64Url, toBase64Url } from './crypto.mts';
 import type { Field, Keys } from './crypto.mts';
 import { isServerEventText } from './events.mts';
 import { isRecord } from './guards.mts';
+import { isMachinePublicKey } from './machineKey.mts';
 import { isPrUrl } from './prompt.mts';
 import { parseAnswers, parseQuestions, QuestionError } from './questions.mts';
 import type { Answer, Question } from './questions.mts';
 import { parseTaskWatches, taskWatchesJson } from './watches.mts';
 import type { TaskWatch, TaskWatchDocument } from './watches.mts';
+
+const INDEX_SEED_BYTES = 32;
 
 export interface Binding {
   field: Field;
@@ -432,6 +437,33 @@ export async function openMachineFeeds(
     return undefined;
   }
 }
+export const machineKeyRecordBinding = (machine: string): Binding => ({
+  field: 'machine.key',
+  context: `machine:${machine}`,
+});
+
+export const machineKeyRecordJson = (publicKey: string): string => JSON.stringify({ publicKey });
+
+export function parseMachineKeyRecord(text: string): string | undefined {
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  const publicKey = isRecord(json) ? json['publicKey'] : undefined;
+  return typeof publicKey === 'string' && isMachinePublicKey(publicKey) ? publicKey : undefined;
+}
+
+export const keyIndexBinding = (): Binding => ({ field: 'key.index', context: 'index' });
+
+export const indexSeedText = (seed: Uint8Array): string => toBase64Url(seed);
+
+export function parseIndexSeed(text: string): Uint8Array | undefined {
+  const bytes = fromBase64Url(text);
+  return bytes !== null && bytes.length === INDEX_SEED_BYTES ? bytes : undefined;
+}
+
 // A note is bound to its task, its author and its kind, so one author's text can never be served as another's.
 export function noteBinding(
   field: 'note.body' | 'note.preview' | 'note.suggestion' | 'note.questions' | 'note.answers',

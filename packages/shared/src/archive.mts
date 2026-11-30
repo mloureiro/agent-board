@@ -190,13 +190,32 @@ export const SEALED_ROW_COLUMNS: Record<ExportTable, readonly string[]> = {
   schedule: ['title', 'input', 'workdir', 'agent', 'icon', 'labels'],
   note: ['body', 'preview', 'suggestion', 'questions', 'answers'],
   task_pr: ['pr'],
-  machine: ['dirs', 'catalog', 'usage', 'feeds'],
+  machine: ['dirs', 'catalog', 'usage', 'feeds', 'keyRecord'],
   shared_agents: ['document'],
   link_rules: ['document'],
   title_rules: ['document'],
   transcript_run: [],
   transcript_event: ['data', 'output'],
 };
+
+/**
+ * The columns of a machine's key: its request, the grant and the sealed record of the approved public key. A grant and a
+ * record are bound to the owner, so they cannot move to another username, and the browser has no private key to wrap again.
+ */
+const MACHINE_KEY_COLUMNS = [
+  'keyPublic',
+  'keyState',
+  'keyRequestedAt',
+  'keyGrant',
+  'keyRecord',
+  'keyGrantedKeyId',
+] as const;
+
+function withoutMachineKey(row: Record<string, unknown>): Record<string, unknown> {
+  const copy = { ...row };
+  for (const column of MACHINE_KEY_COLUMNS) if (column in copy) copy[column] = null;
+  return copy;
+}
 
 /** A binding of a row whose clear columns have the wrong shape cannot be made; that leaves the column unreadable. */
 function bindingsOf(make: () => Binding[]): Binding[] {
@@ -328,7 +347,8 @@ async function resealValue(ctx: ResealContext, bindings: Binding[], value: strin
 /**
  * A copy of `row` with every sealed column that holds a value opened under its exact binding and sealed again with
  * `ctx.seal`, and the columns that did not open in `unreadable`. A clear column a binding needs that is missing or of the
- * wrong shape leaves its columns unreadable. Blind indexes, key slots and every other column are copied.
+ * wrong shape leaves its columns unreadable. A machine's key columns are cleared. Blind indexes, key slots and every other
+ * column are copied.
  */
 export async function resealRow(
   table: ExportTable,
@@ -337,11 +357,12 @@ export async function resealRow(
 ): Promise<ResealedRow> {
   // The body of a server event is plain text, and nothing else of such a note is sealed.
   if (table === 'note' && row['author'] === 'server') return { row: { ...row }, unreadable: [] };
-  const plan = await planOf(ctx, table, row);
-  const copy = { ...row };
+  const source = table === 'machine' ? withoutMachineKey(row) : row;
+  const plan = await planOf(ctx, table, source);
+  const copy = { ...source };
   const unreadable: string[] = [];
   for (const column of SEALED_ROW_COLUMNS[table]) {
-    const value = row[column];
+    const value = source[column];
     if (typeof value !== 'string') continue;
     const resealed = await resealValue(ctx, plan[column] ?? [], value);
     if (resealed === undefined) unreadable.push(column);

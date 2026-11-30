@@ -19,7 +19,12 @@ import {
   type AnyPgColumn,
   type PgTableExtraConfigValue,
 } from 'drizzle-orm/pg-core';
-import { BLIND_INDEX_PATTERN, ENVELOPE_PATTERN } from './sealedColumns';
+import {
+  BLIND_INDEX_PATTERN,
+  ENVELOPE_PATTERN,
+  MACHINE_GRANT_PATTERN,
+  MACHINE_PUBLIC_KEY_PATTERN,
+} from './sealedColumns';
 
 export const taskStatus = pgEnum('task_status', ['backlog', 'todo', 'running', 'waiting', 'needs-me', 'done']);
 /** Declared highest first, so ordering by the enum puts urgent on top. */
@@ -388,9 +393,28 @@ export const machines = pgTable(
       .array()
       .notNull()
       .default(sql`'{}'::text[]`),
+    keyPublic: text('key_public'),
+    keyState: text('key_state').$type<'pending' | 'granted' | 'rejected'>(),
+    keyRequestedAt: timestamp('key_requested_at', { withTimezone: true }),
+    keyGrant: text('key_grant'),
+    keyRecord: text('key_record'),
+    keyGrantedKeyId: text('key_granted_key_id'),
   },
   (t) => [
     primaryKey({ columns: [t.owner, t.name] }),
+    check('machine_key_public_shape', sql`${t.keyPublic} ~ ${sql.raw(`'${MACHINE_PUBLIC_KEY_PATTERN}'`)}`),
+    check('machine_key_state_known', sql`${t.keyState} in ('pending', 'granted', 'rejected')`),
+    check(
+      'machine_key_request_all_or_nothing',
+      sql`(${t.keyState} is null) = (${t.keyPublic} is null) and (${t.keyState} is null) = (${t.keyRequestedAt} is null)`,
+    ),
+    check('machine_key_grant_shape', sql`${t.keyGrant} ~ ${sql.raw(`'${MACHINE_GRANT_PATTERN}'`)}`),
+    check('machine_key_granted_key_id_shape', sql`${t.keyGrantedKeyId} ~ '^[0-9a-f]{16}$'`),
+    check('machine_key_record_sealed', isEnvelope(t.keyRecord)),
+    check(
+      'machine_key_grant_all_or_nothing',
+      sql`(${t.keyGrant} is null) = (${t.keyRecord} is null) and (${t.keyGrant} is null) = (${t.keyGrantedKeyId} is null) and (${t.keyState} is distinct from 'granted' or ${t.keyGrant} is not null)`,
+    ),
     check('machine_dirs_sealed', isEnvelope(t.dirs)),
     check('machine_dirs_index_blind', isBlindIndex(t.dirsIndex)),
     check('machine_catalog_sealed', isEnvelope(t.catalog)),

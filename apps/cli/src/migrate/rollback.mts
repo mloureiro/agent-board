@@ -170,6 +170,10 @@ export async function rollback(deps: RollbackDeps): Promise<'rolled-back' | 'dec
       throw refuse(
         `the newest backup ${entry.dir} is from moving to another board, which a rollback does not undo${movedFrom(contents)}; its files are there if you want to restore them by hand`,
       );
+    if (manifest.kind === 'key')
+      throw refuse(
+        `the newest backup ${entry.dir} is from a change to this machine's keys in env, which a rollback does not undo: an older CLI cannot open the key this machine holds now; its files are there if you want to restore them by hand`,
+      );
     if (manifest.kind !== 'update')
       throw refuse(
         `the newest backup ${entry.dir} has no binary (kind ${manifest.kind}); restoring the config alone would make the next tick run the same steps again; restore its files by hand if you need them`,

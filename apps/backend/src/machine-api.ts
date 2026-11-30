@@ -42,6 +42,7 @@ import {
   parseWireTranscriptBatch,
   parseWireUsage,
   parseWireFeeds,
+  parseWireKeyRequest,
   rejectUnknownKeys,
   parseWireFeedRequestAck,
   parseWireWait,
@@ -59,6 +60,7 @@ import type { Changes } from './services/changes';
 import { AppError } from './services/errors';
 import { getKeys } from './services/keys';
 import {
+  getKey,
   machineCatalogIndex,
   machineDirsIndex,
   machineForToken,
@@ -67,6 +69,7 @@ import {
   listActiveMachines,
   ackFeedRequests,
   recordClient,
+  requestKey,
   setMachineCatalog,
   setMachineDirs,
   setMachineUsage,
@@ -375,6 +378,13 @@ async function handleMachineCall(
     case 'ack-feed-requests':
       await ackFeedRequests(db, machine, parsed(() => parseWireFeedRequestAck(body['body'])).requests);
       return null;
+    case 'request-key': {
+      const { publicKey } = parsed(() => parseWireKeyRequest(body['body']));
+      return { state: await requestKey(db, machine, publicKey) };
+    }
+    case 'get-key':
+      parsed(() => rejectUnknownKeys(body, [], 'get-key'));
+      return getKey(db, machine);
     case 'get-title-rules': {
       const stored = await getTitleRules(db);
       return stored === null ? null : { version: stored.version, document: stored.document };
@@ -535,6 +545,7 @@ const VIEW_SILENT_COMMANDS = new Set([
   'read-notes',
   'list-schedules',
   'list-machines',
+  'get-key',
   'heartbeat',
   'run-inbox',
 ]);

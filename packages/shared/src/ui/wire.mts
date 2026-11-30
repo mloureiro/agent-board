@@ -163,6 +163,15 @@ export type UiScheduleOutcome = 'updated' | 'started' | 'none' | 'removed' | 'cr
 
 export type UiMachineClientStatus = 'current' | 'outdated' | 'incompatible' | 'unknown';
 
+export type UiMachineKeyState = 'pending' | 'granted' | 'rejected';
+
+export interface UiMachineKey {
+  state: UiMachineKeyState;
+  publicKey: string;
+  requestedAt: IsoDate;
+  record: Envelope | null;
+}
+
 export interface UiMachine {
   name: string;
   createdAt: IsoDate;
@@ -174,6 +183,8 @@ export interface UiMachine {
   dirsUpdatedAt: IsoDate | null;
   usage: Envelope | null;
   usageUpdatedAt: IsoDate | null;
+  /** Null when the machine never asked for a key; absent from a server without `machines.key-grant`. */
+  key?: UiMachineKey | null;
 }
 
 export interface UiMachineCatalog {
@@ -451,8 +462,10 @@ export interface UiInputs {
   'links.set': UiDocumentSave;
   'machines.advertisedCli': void;
   'machines.catalogs': void;
+  'machines.grantKey': { name: string; publicKey: string; grant: string; record: Envelope; keyId: string };
   'machines.issue': { name: string };
   'machines.list': void;
+  'machines.rejectKey': { name: string; publicKey: string };
   'machines.revoke': { name: string };
   me: void;
   'passkeys.list': void;
@@ -525,8 +538,10 @@ export interface UiOutputs {
   'links.set': void;
   'machines.advertisedCli': string | null;
   'machines.catalogs': UiMachineCatalog[];
+  'machines.grantKey': void;
   'machines.issue': { token: string };
   'machines.list': UiMachine[];
+  'machines.rejectKey': void;
   'machines.revoke': void;
   me: { username: string; keyId: string | null };
   'passkeys.list': UiPasskey[];

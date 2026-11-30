@@ -30,7 +30,7 @@ A client declares its version in the `x-board-ui-api` request header, a positive
 A client calls `ui.version` first. It is public, so it answers without a session:
 
 ```json
-{ "api": 1, "minClient": 1, "features": ["events", "handoff"] }
+{ "api": 1, "minClient": 1, "features": ["events", "handoff", "machines.key-grant"] }
 ```
 
 The client stops when `api` is below its own `MIN_UI_SERVER`.
@@ -41,7 +41,7 @@ A request whose header is below `MIN_UI_CLIENT` is refused before any board data
 
 ## Feature names
 
-An additive change to the API adds a feature name to `ui.version`'s `features` and bumps no number. A client checks for the one name it needs and disables only that part when it is missing. `UI_FEATURE_LABELS` holds the phrase a client shows for each. Today the list is `events` (the live-update stream) and `handoff` (signing in a window through another browser).
+An additive change to the API adds a feature name to `ui.version`'s `features` and bumps no number. A client checks for the one name it needs and disables only that part when it is missing. `UI_FEATURE_LABELS` holds the phrase a client shows for each. Today the list is `events` (the live-update stream), `handoff` (signing in a window through another browser) and `machines.key-grant` (approving a key for a machine: `machines.grantKey`, `machines.rejectKey` and the `key` field of `machines.list`).
 
 ## Live updates
 
@@ -111,8 +111,10 @@ Every procedure of the router, with its kind. A test fails when the router and t
 
 - `machines.advertisedCli` (query)
 - `machines.catalogs` (query)
+- `machines.grantKey` (mutation)
 - `machines.issue` (mutation)
 - `machines.list` (query)
+- `machines.rejectKey` (mutation)
 - `machines.revoke` (mutation)
 
 ### `passkeys`
@@ -204,6 +206,7 @@ Conventions:
 | a machine's `catalog`                                   | `machine.catalog` | `machineCatalogBinding`                                    |
 | a machine's `usage`                                     | `machine.usage`   | `machineUsageBinding`                                      |
 | a machine's `feeds`                                     | `machine.feeds`   | `machineFeedsBinding`                                      |
+| a machine's key `record`                                | `machine.key`     | `machineKeyRecordBinding`: the machine                     |
 | shared agents `document`                                | `agents.shared`   | `agents:v<version>`                                        |
 | link rules `document`                                   | `links`           | `links:v<version>`                                         |
 | title rules `document`                                  | `titles`          | `titles:v<version>`                                        |
@@ -275,15 +278,26 @@ Types named below are exported by `@agent-board/shared/ui` and defined in `wire.
 
 ### `machines` and `feeds`
 
-| Procedure                | Input                                                             | Output                                                                                         |
-| ------------------------ | ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `machines.list`          | none                                                              | `UiMachine[]`: clear name, timestamps, `clientVersion`, `clientStatus`; sealed `dirs`, `usage` |
-| `machines.catalogs`      | none                                                              | `UiMachineCatalog[]`: sealed `catalog`                                                         |
-| `machines.advertisedCli` | none                                                              | `string \| null`: the newest CLI release the server knows of                                   |
-| `machines.issue`         | `{ name }`                                                        | `{ token }`: shown once                                                                        |
-| `machines.revoke`        | `{ name }`                                                        | none                                                                                           |
-| `feeds.list`             | none                                                              | `UiMachineFeeds[]`: sealed `feeds`, clear `feedRequests`                                       |
-| `feeds.request`          | `{ machine, action, id }`: `action` is `pause`, `resume` or `run` | none                                                                                           |
+| Procedure                | Input                                                             | Output                                                                                                |
+| ------------------------ | ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `machines.list`          | none                                                              | `UiMachine[]`: clear name, timestamps, `clientVersion`, `clientStatus`; sealed `dirs`, `usage`; `key` |
+| `machines.catalogs`      | none                                                              | `UiMachineCatalog[]`: sealed `catalog`                                                                |
+| `machines.advertisedCli` | none                                                              | `string \| null`: the newest CLI release the server knows of                                          |
+| `machines.issue`         | `{ name }`                                                        | `{ token }`: shown once                                                                               |
+| `machines.revoke`        | `{ name }`                                                        | none                                                                                                  |
+| `machines.grantKey`      | `{ name, publicKey, grant, record, keyId }`                       | none                                                                                                  |
+| `machines.rejectKey`     | `{ name, publicKey }`                                             | none                                                                                                  |
+| `feeds.list`             | none                                                              | `UiMachineFeeds[]`: sealed `feeds`, clear `feedRequests`                                              |
+| `feeds.request`          | `{ machine, action, id }`: `action` is `pause`, `resume` or `run` | none                                                                                                  |
+
+**A machine's key.** `UiMachine.key` is `null` until the machine asks for a key, and absent on a server without `machines.key-grant`. Otherwise it is `{ state, publicKey, requestedAt, record }`:
+
+- `state` is `pending` (waiting for the user), `granted` or `rejected`.
+- `publicKey` is the `abq1.` value the machine sent. The server cannot vouch for it, so a client computes the fingerprint itself (`machineKeyFingerprint`) and shows that, never a value from the server.
+- `record` is the sealed record of the public key the user approved (`machine.key`, plaintext `{"publicKey"}`), or `null` before any approval. A client that re-wraps the data key for a machine uses the key inside this record, never the clear `publicKey`.
+- `machines.grantKey` stores `grant` (an `abg1.` value from `wrapForMachine`) and `record` for the request that still holds `publicKey`, and only when `keyId` is the board's key id. It is CONFLICT when the request changed meanwhile, was refused, or was cleared by a revocation. Approving again replaces the grant and the record.
+- `machines.rejectKey` refuses a pending request for `publicKey`. Refusing a request that is already refused changes nothing; any other state is CONFLICT.
+- Revoking a machine or issuing it a new token deletes its request, grant and record.
 
 ### `agents`, `links` and `titleRules`
 

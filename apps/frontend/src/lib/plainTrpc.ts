@@ -84,6 +84,8 @@ export function createPlainTRPC(raw: RawTRPC, client: RawClient, keys: Keys | nu
     machines: {
       issue: raw.machines.issue,
       revoke: raw.machines.revoke,
+      grantKey: raw.machines.grantKey,
+      rejectKey: raw.machines.rejectKey,
       advertisedCli: raw.machines.advertisedCli,
       list: {
         queryOptions: () =>

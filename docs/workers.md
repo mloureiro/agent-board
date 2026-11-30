@@ -11,6 +11,8 @@ Every worker machine runs its own timers and its own listener against the same b
 - **A machine sweeps only its own running tasks.** The worker unit lives where the task was claimed. When that machine is off, you can take the task back from the task page once its agent has been quiet for 20 minutes.
 - **A script with a key may run on both.** The board keeps one task per key of `board schedule --key`, so two machines that run the github-reviews script make each task once. See [Scripts](usage.md#scripts).
 
+Each machine has a token and a key of its own, which you approve in **Settings › Machines** ([Machine keys](encryption.md#machine-keys)). A machine that has only its own key cannot read the board until you approve it.
+
 Tasks only move while a machine with the right setup is on.
 
 ## Lanes
@@ -587,7 +589,7 @@ After a push, the agent is the board's on the pushing machine too: `push` takes 
 
 A document that does not open under the version the board names shows as unreadable, as it is to the machines. A revoked machine has no catalogue and is not listed. The page refreshes every few seconds; a machine's catalogue changes when it sends a new one.
 
-**The limit.** Before, an agent's definition changed on a machine only when you read and confirmed it there. Now a push from any one machine reaches all of them within a tick, without a reading on each. A push needs the data key, and `board agents push` is refused inside a run, but the data key sits in `~/.config/agent-board/env` on every worker machine. A run in `auto` mode that reads it can seal and push a definition with broader grants, and every machine applies it. Such a run could always rewrite the agent files of its own machine; the new reach is every other machine. This is accepted, without a signing key or a per-machine switch (see [Design decisions](architecture.md#design-decisions)).
+**The limit.** Before, an agent's definition changed on a machine only when you read and confirmed it there. Now a push from any one machine reaches all of them within a tick, without a reading on each. A push needs the data key, and `board agents push` is refused inside a run, but `~/.config/agent-board/env` on every worker machine holds what fetches and opens the machine's key: its token and its private key (or, on the legacy path, the data key itself). A run in `auto` mode that reads them can obtain the data key, then seal and push a definition with broader grants, and every machine applies it. Such a run could always rewrite the agent files of its own machine; the new reach is every other machine. This is accepted, without a signing key or a per-machine switch (see [Design decisions](architecture.md#design-decisions)).
 
 ### An agent's run
 

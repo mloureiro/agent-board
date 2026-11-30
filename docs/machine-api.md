@@ -132,6 +132,7 @@ Capabilities and vocabulary have names. An additive change then needs no version
 | `machine.usage`           | The `set-usage` command and `usageIndex` in the `version` answer.                                                                               |          |
 | `machine.feeds`           | The `set-feeds` and `ack-feed-requests` commands, and `feedsIndex` and `feedRequests` in the `version` answer.                                  |          |
 | `machine.list`            | The `list-machines` command.                                                                                                                    |          |
+| `machine.key-grant`       | The `request-key` and `get-key` commands, see [`request-key` and `get-key`](#request-key-and-get-key).                                          |          |
 | `transcript.context`      | The `context` event kind in `transcript`, see [`transcript`](#transcript).                                                                      |          |
 | `task.agent`              | The sealed `agent` key of `add-task` and `add-schedule`, and of a task and a schedule.                                                          |          |
 | `task.run`                | The task's `run` field and the `run` key of a request, see [Runs](#runs).                                                                       |          |
@@ -243,9 +244,9 @@ A failed or rolled back call sends nothing.
 **What sends none.**
 
 - `heartbeat` and `transcript`, which every running task sends every 15 seconds.
-- `set-dirs`, `set-catalog`, `set-usage`, `set-feeds` and `ack-feed-requests`, which change no dispatch decision.
+- `set-dirs`, `set-catalog`, `set-usage`, `set-feeds`, `ack-feed-requests` and `request-key`, which change no dispatch decision.
 - `set-pr-states` and `set-pr-state`, `run-inbox` and `ack-messages`.
-- The reads: `version`, `list-tasks`, `get-task`, `attach-session`, `read-notes`, `list-schedules`, `list-machines`, `get-agents` and `get-title-rules`.
+- The reads: `version`, `list-tasks`, `get-task`, `attach-session`, `read-notes`, `list-schedules`, `list-machines`, `get-key`, `get-agents` and `get-title-rules`.
 - The UI's changes to machines and keys.
 - The hourly cleanup that closes old Done tasks and deletes old transcripts. The 2-minute timer covers those.
 
@@ -683,6 +684,8 @@ A resume prompt is built from the `user` notes after the last `agent` note. Two 
 | `set-feeds`         | `body`: `{"feeds", "index"}`                                                                                                                                                                                                                  | `null`                                                                                                  |
 | `ack-feed-requests` | `body`: `{"requests"}`, at most 150                                                                                                                                                                                                           | `null`                                                                                                  |
 | `list-machines`     | -                                                                                                                                                                                                                                             | `{"machines": [{"name", "lastSeenAt", "current"}, ...]}`, by name                                       |
+| `request-key`       | `body`: `{"publicKey"}`, the machine's `abq1.` public key                                                                                                                                                                                     | `{"state"}`                                                                                             |
+| `get-key`           | -                                                                                                                                                                                                                                             | `{"state", "keyId", "grant"?}`                                                                          |
 | `get-agents`        | -                                                                                                                                                                                                                                             | `{"version", "document"}`, or `null`                                                                    |
 | `set-agents`        | `body`: `{"document", "version", "expectedVersion"}`                                                                                                                                                                                          | `null`, or 409                                                                                          |
 | `get-title-rules`   | -                                                                                                                                                                                                                                             | `{"version", "document"}`, or `null`                                                                    |
@@ -1111,6 +1114,19 @@ The browser reads feeds with `feeds.list`: for each machine that sent feeds and 
 ### `list-machines`
 
 No body; an unknown key is a 400. The answer is `{"machines": [{"name": "laptop", "lastSeenAt": "2026-11-24T10:00:00.000Z", "current": true}]}`: every machine of the user whose token is not revoked, ordered by name. `lastSeenAt` is the last time the machine's token was used, or `null` when it never was. `current` is true for the machine that asked. Nothing sealed and no client version is returned. A client parses the answer with `parseListMachines`.
+
+### `request-key` and `get-key`
+
+A machine that holds its own key pair asks the board for the data key with `request-key`, and fetches the answer with `get-key`. The server never holds a private key and cannot open a grant. Both commands belong to the token's own machine: no `machine` key is read.
+
+- `request-key` takes `{"publicKey"}`, an `abq1.` value: the base64url of a 65-byte uncompressed P-256 point. The server checks the shape and that the point is on the curve, and answers 400 for anything else, for a body that is not exactly that object, and for a machine it does not know.
+- The answer is `{"state"}`, one of `pending`, `rejected` or `granted`. The same key sent again changes nothing and answers the state it is in, so a CLI may ask on every start. A different key replaces the request, which is pending again. An earlier grant stays stored until the user approves the new key, and is not handed out meanwhile.
+- A request has no expiry. It stays until the user approves or refuses it, a new key replaces it, or the token is revoked or issued again, which clears the request, the grant and the approved key record. A refused request stays refused until the machine sends another key.
+- `get-key` takes no body and answers `{"state", "keyId", "grant"?}`. `state` is `none` before the machine asked, then `pending`, `rejected` or `granted`. `keyId` is the board's current key id, or `null` before encryption is set up. `grant` is an `abg1.` value and comes only with `granted`.
+- A grant that wraps another key than the board's current one is not handed out: the answer is `pending`.
+- The machine opens a grant with `unwrapForMachine` in `packages/shared/src/machineKey.mts`, which also checks that the unwrapped key has the key id the grant names.
+- The user compares the fingerprint of the public key with the one the machine printed and approves it in the browser (`machines.grantKey` in the [UI API](ui-api.md)). The server cannot show a trustworthy fingerprint: it could substitute the key.
+- `request-key` tells the browsers of the user that the machine list changed. It sends no `tasks` event, and `get-key` sends nothing.
 
 ### Shared agents
 

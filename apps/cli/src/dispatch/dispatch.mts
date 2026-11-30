@@ -35,6 +35,7 @@ import { createRunFiles } from '../worker/runtime.mts';
 import type { RunFiles } from '../worker/runtime.mts';
 import { EXEC_PATH, isCompiledBinary } from '../self/self.mts';
 import { realGh, realListenerRestart, selfUpdate } from '../self/self-update.mts';
+import { removeSharedDataKey } from '../setup/machine-key.mts';
 import { whichOnPath } from '../setup/setup.mts';
 import { createWorkerSystem } from '../setup/worker-system.mts';
 import type { System } from '../setup/system.mts';
@@ -550,6 +551,8 @@ export async function runDispatch(given: DispatchDeps): Promise<void> {
     if (outcome === 'unavailable') throw error;
     return;
   }
+  if (deps.sharedKeyRedundant?.() === true && deps.migration !== undefined && !deps.dryRun)
+    removeSharedDataKey({ ...deps.migration, print: log });
   const advertised = deps.update.advertised();
   if (config.autoUpdate === 'always' && isBehind({ advertised, version: deps.update.version })) {
     const workers = await system.activeWorkers();

@@ -73,6 +73,8 @@ Setup:
   completion <shell>         print a shell completion script
   example [name]             list or print the example files that ship with the
                              CLI
+  key <action>               give this machine a key of its own, or show the
+                             state of the one it has
   help [command]             show the help of a command
 
 Run "board help <command>" for the details and examples of one command.
@@ -1370,28 +1372,38 @@ Examples:
 Usage: board init [options]
 
 Set this machine up for the board: write web.json (the board's URL), env (the
-machine token and the data key, mode 600) and, if it is missing, config.json
-(from the example, with this machine's name). Then run the checks of `board
-doctor`.
+machine token and a key, mode 600) and, if it is missing, config.json (from the
+example, with this machine's name). Then run the checks of `board doctor`.
 
-Set up encryption in the browser first: init asks for the data key from the
-board's Settings page as well as the token. The page offers the env lines to
-copy (`AGENT_BOARD_TOKEN=…`, `AGENT_BOARD_DATA_KEY=…`). At a prompt paste one
-line: the bare value, or its own line (a prompt takes one line, so the other
-line is refused, naming which one it wants); a file or pipe given with
---token-file or --data-key-file may hold both lines. Without flags it asks. For
-a script give --url, --token-file and --data-key-file: a secret never goes on
-the command line, where it would land in the shell history. A secret file must
-be mode 600 or 400 like env, which a pipe is: `printf %s "$TOKEN" | board init
---url … --token-file /dev/stdin --data-key-file ~/key`; only one of the two can
-be /dev/stdin. --machine defaults to the host name.
+Set up encryption in the browser first, and create a machine token in Settings ›
+Machines. Without a data key, init gives this machine a key of its own: it makes
+a key pair, writes the private half to env as AGENT_BOARD_MACHINE_KEY, sends the
+board the public half and prints its fingerprint. Approve that fingerprint in
+Settings › Machines; from a terminal init waits up to 10 minutes for it (Ctrl-C
+leaves the request pending, and `board doctor` shows where it stands), and
+without a terminal it asks and returns. `board key enrol` does the same on a
+machine that is set up already.
+
+The data key is the legacy way: every machine then holds the same key. Give it
+with --data-key-file, or paste it at the prompt that offers it (an empty answer
+enrols this machine instead). The Settings page offers the env lines to copy
+(`AGENT_BOARD_TOKEN=…`, `AGENT_BOARD_DATA_KEY=…`). At a prompt paste one line:
+the bare value, or its own line (a prompt takes one line, so the other line is
+refused, naming which one it wants); a file or pipe given with --token-file or
+--data-key-file may hold both lines. Without flags it asks. For a script give
+--url and --token-file, and --data-key-file for the legacy key: a secret never
+goes on the command line, where it would land in the shell history. A secret
+file must be mode 600 or 400 like env, which a pipe is: `printf %s "$TOKEN" |
+board init --url … --token-file /dev/stdin`; only one of the two can be
+/dev/stdin. --machine defaults to the host name.
 
 A file that exists is kept unless --force, which copies it to
 <name>.bak-<timestamp> first (an env backup is mode 600 at most) and keeps what
 you do not give again: the URL, the token, the data key and any other line of
-env. An env that has the token but no data key (or the reverse) is completed
-without --force: init asks for the missing value only. config.json is never
-replaced.
+env. With --force a machine that has a key pair of its own gets a new one, which
+must be approved again. An env that has the token but no key (or a key but no
+token) is completed without --force: init asks for the missing value only.
+config.json is never replaced.
 
 Not available inside a board run.
 
@@ -1400,9 +1412,10 @@ Options:
   --token-file <path>     read the machine token from this file: the bare token
                           or the env line(s) the Settings page offers (mode 600
                           or 400, or a pipe)
-  --data-key-file <path>  read the data key from this file: the bare key or the
-                          env line(s) the Settings page offers (mode 600 or 400,
-                          or a pipe)
+  --data-key-file <path>  legacy: read the shared data key from this file
+                          instead of enrolling a key of its own: the bare key or
+                          the env line(s) the Settings page offers (mode 600 or
+                          400, or a pipe)
   --machine <name>        this machine's name on the board (default: the host
                           name)
   --force                 replace web.json and env after backing them up
@@ -1410,6 +1423,7 @@ Options:
 
 Examples:
   board init
+  printf %s "$TOKEN" | board init --url https://board.example.com --token-file /dev/stdin --machine laptop
   printf %s "$TOKEN" | board init --url https://board.example.com --token-file /dev/stdin --data-key-file ~/key --machine laptop
 ```
 
@@ -1696,6 +1710,47 @@ Options:
 Examples:
   board example
   board example github-reviews.sh > github-reviews.sh
+```
+
+### board key
+
+```
+Usage: board key [enrol | status] [options]
+
+`enrol` makes this machine's own key pair (ECDH P-256), writes the private half
+to env as AGENT_BOARD_MACHINE_KEY (mode 600, after a backup of the config
+files), sends the board the public half and prints its fingerprint. Compare that
+fingerprint with the one Settings › Machines shows and approve it there: the
+browser then hands this machine the data key, wrapped so that only this
+machine's private key opens it. The private key never leaves this machine, and
+the board stores only the public key and the wrapped data key.
+
+From a terminal `enrol` waits up to 10 minutes for the approval, looking every 3
+seconds; Ctrl-C leaves the request pending, and `board doctor` shows where it
+stands. Without a terminal it asks and returns. Run again on a machine that has
+a key, it asks for the same key again, which changes nothing. --force makes a
+new key pair after backing up env; the new key must be approved again, and the
+old one stops working once it is. A board whose server cannot grant keys yet is
+refused with a message.
+
+A machine that holds the shared data key (AGENT_BOARD_DATA_KEY) keeps working on
+it until its own key is approved, and the next dispatch tick then removes the
+shared key from env, after a backup. `status` prints whether the board granted
+this machine its key, the key fingerprint and the board key id.
+
+Not available inside a board run.
+
+Arguments:
+  action      enrol or status
+
+Options:
+  --force     enrol: make a new key pair even when this machine has one
+  -h, --help  display help for command
+
+Examples:
+  board key enrol
+  board key enrol --force
+  board key status
 ```
 
 <!-- commands:end -->

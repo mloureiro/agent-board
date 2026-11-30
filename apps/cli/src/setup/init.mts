@@ -1,12 +1,20 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { decodeDataKey, isSafeMachineName, MACHINE_NAME_RULE } from '@agent-board/shared';
-import { checkBoardUrl, looksLikeMachineToken, webUrlOf } from '../backend/web-config.mts';
+import {
+  checkBoardUrl,
+  DATA_KEY_ENV,
+  looksLikeMachineToken,
+  MACHINE_KEY_ENV,
+  webUrlOf,
+} from '../backend/web-config.mts';
 import { ConfigError, readSecretFile } from '../config/config.mts';
 import { parseEnv } from '../config/env-file.mts';
 import exampleConfig from '../../config.example.json' with { type: 'json' };
 import { UsageError } from '../cli.mts';
 import { readMarker, writeMarker } from '../migrate/marker.mts';
+import { createMachineKey, describeMachineKey } from './machine-key.mts';
+import type { MachineKeyMaterial } from './machine-key.mts';
 
 export interface InitFlags {
   url?: string;
@@ -45,6 +53,7 @@ export interface InitResult {
   skipped: string[];
   // Files that were backed up before they were replaced.
   backedUp: string[];
+  machineKey?: { publicKey: string; fingerprint: string };
 }
 
 // Clack is loaded only when a person is asked, so the hook and dispatch never pay for it.
@@ -127,7 +136,8 @@ function readEnvValues(path: string): Record<string, string> | undefined {
 }
 
 const TOKEN = 'AGENT_BOARD_TOKEN';
-const DATA_KEY = 'AGENT_BOARD_DATA_KEY';
+const DATA_KEY = DATA_KEY_ENV;
+const MACHINE_KEY = MACHINE_KEY_ENV;
 
 interface Pasted {
   token?: string;
@@ -175,10 +185,10 @@ function wrongLineMessage(wrongLine: string, field: 'token' | 'dataKey'): string
 
 // A secret typed where a path belongs: refused without echoing it.
 function looksLikeSecret(path: string): boolean {
-  return /^(abk1_|abm_)/.test(path) || /^AGENT_BOARD_[A-Z_]+=/.test(path);
+  return /^(abk1_|abm_|abp1_)/.test(path) || /^AGENT_BOARD_[A-Z_]+=/.test(path);
 }
 
-const CARRIES_SECRET = /abk1_|abm_/;
+const CARRIES_SECRET = /abk1_|abm_|abp1_/;
 
 function readWebUrl(path: string): string | undefined {
   try {
@@ -210,12 +220,16 @@ export async function init(deps: InitDeps, flags: InitFlags): Promise<InitResult
   const webMissing = !existsSync(webPath);
   // An env that exists is replaced whole with --force; without it only a value it lacks is asked for and added.
   const existingEnv = readEnvValues(envPath);
-  const have = { token: existingEnv?.[TOKEN], dataKey: existingEnv?.[DATA_KEY] };
-  const missing = { token: !have.token, dataKey: !have.dataKey };
-  const writeEnv = force || existingEnv === undefined || missing.token || missing.dataKey;
+  const have = {
+    token: existingEnv?.[TOKEN],
+    dataKey: existingEnv?.[DATA_KEY],
+    machineKey: existingEnv?.[MACHINE_KEY],
+  };
+  const missing = { token: !have.token, dataKey: !have.dataKey, key: !have.dataKey && !have.machineKey };
+  const writeEnv = force || existingEnv === undefined || missing.token || missing.key;
   const writeConfig = !existsSync(configPath);
   const kept: string[] = [];
-  if (!writeEnv) kept.push(`kept ${envPath} (it has both values; --force replaces it after a backup)`);
+  if (!writeEnv) kept.push(`kept ${envPath} (it has the token and a key; --force replaces it after a backup)`);
   if (!writeConfig) kept.push(`kept ${configPath} (config.json is always kept; edit it by hand)`);
   if (!writeEnv) result.skipped.push(envPath);
   if (!writeConfig) result.skipped.push(configPath);
@@ -268,11 +282,11 @@ export async function init(deps: InitDeps, flags: InitFlags): Promise<InitResult
       STDIN_PATHS.includes(flags.dataKeyFile)
     )
       throw new UsageError('only one of --token-file and --data-key-file can be /dev/stdin');
-    if (!force && existingEnv !== undefined && missing.token !== missing.dataKey)
+    if (!force && existingEnv !== undefined && missing.token !== missing.key)
       deps.print(
-        missing.dataKey
-          ? `${envPath} has a token and no data key: asking for the data key only`
-          : `${envPath} has a data key and no token: asking for the token only`,
+        missing.key
+          ? `${envPath} has a token and no key: asking for the key only`
+          : `${envPath} has a key and no token: asking for the token only`,
       );
     // The board's Settings page copies whole env lines, so a file or an answer may hold either value, as NAME=value or
     // bare, and may hold both: one text then gives both.
@@ -297,6 +311,8 @@ export async function init(deps: InitDeps, flags: InitFlags): Promise<InitResult
       flag: string;
       what: string;
       message: string;
+      ask: boolean;
+      optional?: boolean;
       problem: (value: string) => string | undefined;
     }): Promise<{ value: string; fresh: boolean }> => {
       const { field } = options;
@@ -304,24 +320,27 @@ export async function init(deps: InitDeps, flags: InitFlags): Promise<InitResult
       if (given !== undefined) return { value: given.trim(), fresh: true };
       const current = have[field];
       // Missing values are asked for; with --force so are the ones that are there, and the current one stays if not given.
-      if (!(force || missing[field])) return { value: current ?? '', fresh: false };
+      if (!options.ask) return { value: current ?? '', fresh: false };
       if (!deps.interactive) {
         if (current !== undefined && force) return { value: current, fresh: false };
+        if (options.optional) return { value: '', fresh: false };
         return need(options.flag, options.what);
       }
       const keepable = current !== undefined && force;
+      const mayBeEmpty = keepable || options.optional === true;
       // A prompt takes one line: the bare value, or its own NAME=value line as the Settings page offers it.
       const answer = await deps.prompts.secret(
         keepable ? `${options.message} (Enter keeps the current one)` : options.message,
         {
           validate: (value) => {
-            if (value.trim() === '' && keepable) return undefined;
+            if (value.trim() === '' && mayBeEmpty) return undefined;
             const own = ownOfAnswer(value, field);
             return 'wrongLine' in own ? wrongLineMessage(own.wrongLine, field) : options.problem(own.value);
           },
         },
       );
       if (answer.trim() === '' && keepable) return { value: current, fresh: false };
+      if (answer.trim() === '' && options.optional) return { value: '', fresh: false };
       const own = ownOfAnswer(answer, field);
       if ('wrongLine' in own)
         throw new UsageError(
@@ -334,6 +353,7 @@ export async function init(deps: InitDeps, flags: InitFlags): Promise<InitResult
       flag: '--token-file',
       what: 'the machine token',
       message: 'Machine token (not shown)',
+      ask: force || missing.token,
       problem: tokenProblem,
     });
     if (token.fresh) {
@@ -344,16 +364,35 @@ export async function init(deps: InitDeps, flags: InitFlags): Promise<InitResult
       field: 'dataKey',
       flag: '--data-key-file',
       what: 'the data key',
-      message: "Data key (not shown; copy it from the board's Settings page)",
+      message: 'Data key (legacy; not shown; leave empty to enrol this machine with its own key)',
+      ask: force || missing.key,
+      optional: true,
       problem: dataKeyProblem,
     });
     if (dataKey.fresh) {
       const problem = dataKeyProblem(dataKey.value);
       if (problem) fail('the data key', problem);
     }
+    let machineKey: MachineKeyMaterial | undefined;
+    if (dataKey.value === '' || have.machineKey !== undefined) {
+      try {
+        machineKey =
+          have.machineKey === undefined || force ? await createMachineKey() : await describeMachineKey(have.machineKey);
+      } catch {
+        throw new UsageError(`${MACHINE_KEY} in ${envPath} is not a machine key: run board init --force`);
+      }
+      result.machineKey = { publicKey: machineKey.publicKey, fingerprint: machineKey.fingerprint };
+    }
     // Everything else the file held stays too.
-    const others = Object.entries(existingEnv ?? {}).filter(([name]) => name !== TOKEN && name !== DATA_KEY);
-    const content = [[TOKEN, token.value], [DATA_KEY, dataKey.value], ...others]
+    const others = Object.entries(existingEnv ?? {}).filter(
+      ([name]) => name !== TOKEN && name !== DATA_KEY && name !== MACHINE_KEY,
+    );
+    const content = [
+      [TOKEN, token.value],
+      ...(dataKey.value === '' ? [] : [[DATA_KEY, dataKey.value]]),
+      ...(machineKey === undefined ? [] : [[MACHINE_KEY, machineKey.line]]),
+      ...others,
+    ]
       .map(([name, value]) => `${name}=${value}`)
       .join('\n');
     files.push({ path: envPath, content: `${content}\n`, mode: 0o600 });

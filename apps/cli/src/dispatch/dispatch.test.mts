@@ -39,7 +39,7 @@ import { GitHubError } from './github.mts';
 import type { GitHub } from './github.mts';
 import { createPrRefreshState, PR_REFRESH_INTERVAL_MS, prRefreshFile } from './pr-states.mts';
 import type { PrRefreshState } from './pr-states.mts';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createWatchStore } from '../watch/store.mts';
 import type { WatchEvent } from '../watch/store.mts';
 import { commandDef, commandResult, timerDef } from '../__tests__/helpers/watch.mts';
@@ -1987,4 +1987,30 @@ test('a dry run reports a pending migration and ends the tick', async () => {
   } finally {
     rmSync(f.dir, { recursive: true });
   }
+});
+
+test('a tick that opened the machine grant removes the shared data key from env, once, and only then', async () => {
+  const BOTH = 'AGENT_BOARD_TOKEN=abm_x\nAGENT_BOARD_DATA_KEY=abk1_shared\nAGENT_BOARD_MACHINE_KEY=abp1_own\n';
+  const attempt = async (redundant: boolean | undefined, dryRun = false) => {
+    const t = withMigration([]);
+    const envPath = join(t.f.deps.paths.configDir, 'env');
+    writeFileSync(envPath, BOTH, { mode: 0o600 });
+    if (redundant !== undefined) t.deps.sharedKeyRedundant = () => redundant;
+    t.deps.dryRun = dryRun;
+    try {
+      await runDispatch(t.deps);
+      return { env: readFileSync(envPath, 'utf8'), logs: t.logs };
+    } finally {
+      rmSync(t.f.dir, { recursive: true });
+    }
+  };
+  const promoted = await attempt(true);
+  assert.equal(promoted.env, 'AGENT_BOARD_TOKEN=abm_x\nAGENT_BOARD_MACHINE_KEY=abp1_own\n');
+  assert.ok(promoted.logs.some((line) => line.startsWith('removed the shared data key from env')));
+  for (const [redundant, dryRun] of [
+    [false, false],
+    [undefined, false],
+    [true, true],
+  ] as const)
+    assert.equal((await attempt(redundant, dryRun)).env, BOTH, `redundant ${redundant}, dry run ${dryRun}`);
 });

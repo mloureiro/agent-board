@@ -910,7 +910,26 @@ A task made with a key (`board schedule --key`) is left open. A closed task is "
 
 ## Settings
 
-**Settings** has eight pages, listed beside the content (above it on a phone). **Machines** lists the worker machines with their CLI versions and usage, and issues and revokes their tokens. **Feeds** shows each machine's feeds ([Feeds](#feeds)). **Agents** shows the agent definitions on the board and which machines run them ([Agents on the board](workers.md#agents-on-the-board)). **Links** has the link rules ([Link rules](#link-rules)). **Titles** has the title rules ([Title rules](#title-rules)). **Notifications** has the desktop notifications switch. **Encryption** changes the passphrase. **Account** has the passkeys, sign out, and your data (export, import, delete). The web and server revisions show at the bottom of each page. `/settings` opens Machines.
+**Settings** has eight pages, listed beside the content (above it on a phone). **Machines** lists the worker machines with their CLI versions, usage and keys, issues and revokes their tokens, and approves the key each machine asks for ([Settings › Machines](#settings--machines)). **Feeds** shows each machine's feeds ([Feeds](#feeds)). **Agents** shows the agent definitions on the board and which machines run them ([Agents on the board](workers.md#agents-on-the-board)). **Links** has the link rules ([Link rules](#link-rules)). **Titles** has the title rules ([Title rules](#title-rules)). **Notifications** has the desktop notifications switch. **Encryption** changes the passphrase. **Account** has the passkeys, sign out, and your data (export, import, delete). The web and server revisions show at the bottom of each page. `/settings` opens Machines.
+
+### Settings › Machines
+
+Each worker machine has a token and, next to its name, a badge for its key:
+
+| Badge                  | Meaning                                                                                                                                                       |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `waiting for key`      | The machine asked for a key of its own and shows its fingerprint under the name, such as `K7QM-2XPD-9RTA-44FV`. **Approve** and **Reject** appear in its row. |
+| `own key`              | You approved the machine's key. It reads the data key from the board and holds no copy of it on disk.                                                         |
+| `key rejected`         | You rejected the request. The machine stays refused until it asks with another key (`board key enrol --force`) or you issue it a new token.                   |
+| `shared key` (outline) | The board has no key request from the machine: it runs on the shared data key, or never connected. Run `board key enrol` on it.                               |
+
+**Approve.** Compare the fingerprint in the dialog with the one `board init` or `board key enrol` printed on the machine. If they differ, press **Reject**: someone else asked for the key. The fingerprint is worked out in your browser from the public key the machine sent, never taken from the board. **Approve** asks for your passphrase, then wraps the data key so that only that machine's private key opens it, and stores the result on the board with a sealed record of the approved key. If the machine sent another request meanwhile, the dialog closes, the list reloads and the new fingerprint shows. A public key that is not a valid point on the curve cannot be approved: the dialog says so and grants nothing.
+
+**Create token** shows only `AGENT_BOARD_TOKEN=…`, with a reminder to run `board init` on the machine and approve the fingerprint it prints. It asks for no passphrase. A **New token** for a machine that has one stops the old token at once, clears the machine's key request and its grant, and the machine asks again.
+
+**Revoke** stops the token and clears the machine's key request and grant. The data key the machine already read stays with it: revoking does not take back what a machine copied.
+
+**Legacy data key** shows the shared data key after your passphrase, for a machine that cannot enrol with a key of its own. The key opens everything on the board and stays on that machine's disk. Prefer **board init**, which enrols a key instead.
 
 ## Signing in and out
 
@@ -1050,7 +1069,7 @@ Ids and machine tokens are unique across a server, so an account cannot import r
 2. On the same server, check the file, then delete the old account (**Delete account**) before you import as the new user. On another server, the old account can stay until you have checked the new board.
 3. Sign in to the new board as the user that should own it. If that account has a key already, delete the account's data first (**Delete account**): a file can only go into an account with no key, or into one that has the file's key.
 4. On the setup screen choose **Import a board export instead** and follow the steps above.
-5. On every worker machine, set `url` in `~/.config/agent-board/web.json` to the new board and restart the listener with `board restart`. Then run `board doctor`. The token and the data key in `env` stay as they are, and the machine learns the new username from the board. See [Setup](setup.md#board-init) for the files.
+5. On every worker machine, set `url` in `~/.config/agent-board/web.json` to the new board and restart the listener with `board restart`. Then run `board doctor`. The token and the key in `env` stay as they are, and the machine learns the new username from the board. See [Setup](setup.md#board-init) for the files.
 
 Until a machine's `web.json` points at the new board, it keeps working against the old one. Once the move to another server is done, delete the account on the old board so that nothing starts there.
 

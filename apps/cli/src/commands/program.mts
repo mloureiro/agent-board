@@ -17,6 +17,7 @@ import { registerFeedsCommand } from './register-feeds.mts';
 import { registerPluginsCommand } from './register-plugins.mts';
 import { registerInternalCommands } from './register-internal.mts';
 import { registerDelayCommand, registerScheduleCommands } from './register-scheduling.mts';
+import { registerKeyCommand } from './register-key.mts';
 import { registerSetupCommands } from './register-setup.mts';
 import { registerTaskCommands } from './register-tasks.mts';
 import { registerTaskSettingsCommand } from './register-task-settings.mts';
@@ -145,6 +146,7 @@ export function buildProgram(options: ProgramOptions = {}): Command {
   registerAgentsCommand(shared);
   registerDelayCommand(shared);
   registerSetupCommands(shared);
+  registerKeyCommand(shared);
 
   // A person at a terminal hears of a newer CLI; nothing internal, and nothing inside a run, ever does.
   program.hook('postAction', (_program, action) => {

@@ -9,6 +9,7 @@ import {
   envelopeLength,
   ENVELOPE_PREFIX,
   generateDataKey,
+  indexSeedOf,
   isBlindIndex,
   isEnvelope,
   open,
@@ -232,4 +233,28 @@ test('envelopeLength is the length seal produces, and isBlindIndex knows the bli
   assert.equal(isBlindIndex('https://github.com/o/r/pull/1'), false);
   assert.equal(isBlindIndex(`abh1.${'A'.repeat(42)}`), false);
   assert.equal(isBlindIndex(`abh1.${'A'.repeat(44)}`), false);
+});
+
+test('an index seed derived from the data key gives the blind index the data key gives alone', async () => {
+  const implicit = await deriveKeys(KNOWN_KEY, 'alice', { index: true });
+  const seeded = await deriveKeys(KNOWN_KEY, 'alice', { index: true, indexSeed: await indexSeedOf(KNOWN_KEY) });
+  assert.equal(
+    await blindIndex(seeded, 'https://example.test/pr/1'),
+    await blindIndex(implicit, 'https://example.test/pr/1'),
+  );
+});
+
+test('a rotated board keeps its blind indexes by carrying the seed to the new data key', async () => {
+  const before = await deriveKeys(KNOWN_KEY, 'alice', { index: true });
+  const rotated = await deriveKeys(generateDataKey(), 'alice', {
+    index: true,
+    indexSeed: await indexSeedOf(KNOWN_KEY),
+  });
+  assert.equal(await blindIndex(rotated, 'dedupe'), await blindIndex(before, 'dedupe'));
+  const unseeded = await deriveKeys(generateDataKey(), 'alice', { index: true });
+  assert.notEqual(await blindIndex(unseeded, 'dedupe'), await blindIndex(before, 'dedupe'));
+});
+
+test('an index seed of the wrong length is refused', async () => {
+  await assert.rejects(deriveKeys(KNOWN_KEY, 'alice', { index: true, indexSeed: new Uint8Array(16) }), isCryptoError);
 });

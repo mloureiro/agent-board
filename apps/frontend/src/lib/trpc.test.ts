@@ -89,6 +89,26 @@ describe('a session that ends while the app is open', () => {
     expect(show).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the failure toast for a conflict unless the call said it handles it', async () => {
+    const show = vi.spyOn(notifications, 'show').mockReturnValue('id');
+    const { queryClient } = createClients();
+    const run = (meta?: Record<string, unknown>) =>
+      queryClient
+        .getMutationCache()
+        .build(queryClient, {
+          meta,
+          mutationFn: async (): Promise<never> => {
+            throw failure('CONFLICT');
+          },
+        })
+        .execute(undefined)
+        .catch(() => undefined);
+    await run({ conflictHandled: true });
+    expect(show).not.toHaveBeenCalled();
+    await run();
+    expect(show).toHaveBeenCalledTimes(1);
+  });
+
   it('does not loop when `me` itself is refused', async () => {
     const { queryClient } = createClients();
     const me = vi.fn(async (): Promise<never> => {
